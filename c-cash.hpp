@@ -27,12 +27,14 @@ struct CError : public std::runtime_error {
 
 std::string format_diagnostic(const std::string& src, int line, int col, const std::string& msg);
 
-// --- VALUE, ARRAY & MAP TYPES ---
+// --- VALUE, ARRAY, MAP & STRUCT TYPES ---
 struct CArray;
 struct CMap;
-using ArrayPtr = std::shared_ptr<CArray>;
-using MapPtr   = std::shared_ptr<CMap>;
-using Value    = std::variant<int, double, char, std::string, ArrayPtr, MapPtr>;
+struct CStruct;
+using ArrayPtr  = std::shared_ptr<CArray>;
+using MapPtr    = std::shared_ptr<CMap>;
+using StructPtr = std::shared_ptr<CStruct>;
+using Value     = std::variant<int, double, char, std::string, ArrayPtr, MapPtr, StructPtr>;
 
 struct CArray {
     std::vector<Value> elements;
@@ -41,6 +43,17 @@ struct CArray {
 struct CMap {
     std::unordered_map<std::string, Value> entries;
     std::vector<Value> key_order;
+};
+
+struct StructFieldSlot {
+    Value val;
+    bool initialized = false;
+};
+
+struct CStruct {
+    std::string type_name;
+    std::vector<std::string> field_order;
+    std::unordered_map<std::string, StructFieldSlot> fields;
 };
 
 struct VarSlot {
@@ -69,7 +82,7 @@ int safe_shr(int a, int b, int l, int c);
 
 // --- TOKENS & LEXER ---
 enum class TokKind {
-    INT, FLOAT, CHAR, STRING_TYPE, MAP_TYPE, VOID, LET, FN,
+    INT, FLOAT, CHAR, STRING_TYPE, MAP_TYPE, VOID, LET, FN, STRUCT,
     CHANGE, IF, ELSE, WHILE, FOR, IN, RETURN,
     PRINTF, PRINT, PRINTLN, SCANF,
     SWITCH, CASE, DEFAULT, BREAK, CONTINUE,

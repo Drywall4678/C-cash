@@ -36,7 +36,8 @@ std::string type_name(const Value& v) {
     if (std::holds_alternative<char>(v)) return "char";
     if (std::holds_alternative<std::string>(v)) return "string";
     if (std::holds_alternative<ArrayPtr>(v)) return "array";
-    return "map";
+    if (std::holds_alternative<MapPtr>(v)) return "map";
+    return std::get<StructPtr>(v)->type_name;
 }
 
 bool to_bool(const Value& v) {
@@ -45,7 +46,8 @@ bool to_bool(const Value& v) {
     if (std::holds_alternative<char>(v)) return std::get<char>(v) != '\0';
     if (std::holds_alternative<std::string>(v)) return !std::get<std::string>(v).empty();
     if (std::holds_alternative<ArrayPtr>(v)) return !std::get<ArrayPtr>(v)->elements.empty();
-    return !std::get<MapPtr>(v)->entries.empty();
+    if (std::holds_alternative<MapPtr>(v)) return !std::get<MapPtr>(v)->entries.empty();
+    return true;
 }
 
 double to_double(const Value& v, int line, int col) {
@@ -113,6 +115,28 @@ std::string to_str(const Value& v, int depth, int line, int col) {
             if (i + 1 < elems.size()) out += ", ";
         }
         return out + "]";
+    }
+
+    if (std::holds_alternative<StructPtr>(v)) {
+        const auto& st = *std::get<StructPtr>(v);
+        std::string out = st.type_name + " { ";
+        for (size_t i = 0; i < st.field_order.size(); ++i) {
+            const std::string& fname = st.field_order[i];
+            const auto& slot = st.fields.at(fname);
+            out += fname + ": ";
+            if (!slot.initialized) {
+                out += "<uninit>";
+            } else if (std::holds_alternative<std::string>(slot.val)) {
+                out += "\"" + to_str(slot.val, depth + 1, line, col) + "\"";
+            } else {
+                out += to_str(slot.val, depth + 1, line, col);
+            }
+            if (out.size() > MAX_STRING_LEN) {
+                throw CError(line, col, "Memory Safety Error: Struct serialization exceeded maximum safe length");
+            }
+            if (i + 1 < st.field_order.size()) out += ", ";
+        }
+        return out + " }";
     }
 
     const auto& m = std::get<MapPtr>(v);
@@ -254,21 +278,21 @@ std::vector<Token> tokenize(const std::string& src) {
         {"map", TokKind::MAP_TYPE},      {"void", TokKind::VOID},
         {"let", TokKind::LET},           {"auto", TokKind::LET},
         {"fn", TokKind::FN},             {"func", TokKind::FN},
-        {"change", TokKind::CHANGE},     {"if", TokKind::IF},
-        {"else", TokKind::ELSE},         {"while", TokKind::WHILE},
-        {"for", TokKind::FOR},           {"in", TokKind::IN},
-        {"return", TokKind::RETURN},     {"printf", TokKind::PRINTF},
-        {"print", TokKind::PRINT},       {"println", TokKind::PRINTLN},
-        {"scanf", TokKind::SCANF},       {"switch", TokKind::SWITCH},
-        {"case", TokKind::CASE},         {"default", TokKind::DEFAULT},
-        {"break", TokKind::BREAK},       {"continue", TokKind::CONTINUE},
-        {"try", TokKind::TRY},           {"catch", TokKind::CATCH},
-        {"and", TokKind::AND},           {"or", TokKind::OR},
-        {"not", TokKind::NOT},           {"true", TokKind::TRUE_LIT},
-        {"false", TokKind::FALSE_LIT},   {"push", TokKind::PUSH},
-        {"pop", TokKind::POP},           {"len", TokKind::LEN},
-        {"has", TokKind::HAS},           {"del", TokKind::DEL},
-        {"keys", TokKind::KEYS}
+        {"struct", TokKind::STRUCT},     {"change", TokKind::CHANGE},
+        {"if", TokKind::IF},             {"else", TokKind::ELSE},
+        {"while", TokKind::WHILE},       {"for", TokKind::FOR},
+        {"in", TokKind::IN},             {"return", TokKind::RETURN},
+        {"printf", TokKind::PRINTF},     {"print", TokKind::PRINT},
+        {"println", TokKind::PRINTLN},   {"scanf", TokKind::SCANF},
+        {"switch", TokKind::SWITCH},     {"case", TokKind::CASE},
+        {"default", TokKind::DEFAULT},   {"break", TokKind::BREAK},
+        {"continue", TokKind::CONTINUE}, {"try", TokKind::TRY},
+        {"catch", TokKind::CATCH},       {"and", TokKind::AND},
+        {"or", TokKind::OR},             {"not", TokKind::NOT},
+        {"true", TokKind::TRUE_LIT},     {"false", TokKind::FALSE_LIT},
+        {"push", TokKind::PUSH},         {"pop", TokKind::POP},
+        {"len", TokKind::LEN},           {"has", TokKind::HAS},
+        {"del", TokKind::DEL},           {"keys", TokKind::KEYS}
     };
 
     while (i < n) {
@@ -366,9 +390,9 @@ std::vector<Token> tokenize(const std::string& src) {
         if (i + 1 < n) {
             std::string two = src.substr(i, 2);
             if (two == "++" || two == "--" || two == "+=" || two == "-=" ||
-                two == "*=" || two == "/=" || two == "==" || two == "!=" ||
-                two == "<=" || two == ">=" || two == "&&" || two == "||" ||
-                two == "<<" || two == ">>" || two == "->") {
+                two == "*=" || two == "/=" || two == "%=" || two == "==" ||
+                two == "!=" || two == "<=" || two == ">=" || two == "&&" ||
+                two == "||" || two == "<<" || two == ">>" || two == "->") {
                 int start_line = line, start_col = col;
                 advance(); advance();
                 tokens.push_back({TokKind::OP, two, start_line, start_col});
@@ -379,7 +403,7 @@ std::vector<Token> tokenize(const std::string& src) {
         std::string one(1, advance());
         if (std::string("+-*/%<>=!&|^~").find(one) != std::string::npos) {
             tokens.push_back({TokKind::OP, one, start_line, start_col});
-        } else if (std::string("(){}[];,:").find(one) != std::string::npos) {
+        } else if (std::string("(){}[];,:.").find(one) != std::string::npos) {
             tokens.push_back({TokKind::PUNCT, one, start_line, start_col});
         } else {
             throw CError(start_line, start_col, "Syntax Error: Unexpected character '" + one + "'", false);

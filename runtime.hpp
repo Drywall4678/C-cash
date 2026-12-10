@@ -33,11 +33,18 @@ struct CMap {
     std::unordered_map<std::string, Value> data;
 };
 
-using ArrayPtr = std::shared_ptr<CArray>;
-using MapPtr   = std::shared_ptr<CMap>;
+struct CStruct {
+    std::string type_name;
+    std::vector<std::string> field_order;
+    std::unordered_map<std::string, Value> fields;
+};
+
+using ArrayPtr  = std::shared_ptr<CArray>;
+using MapPtr    = std::shared_ptr<CMap>;
+using StructPtr = std::shared_ptr<CStruct>;
 
 struct Value {
-    std::variant<Uninit, int64_t, double, char, std::string, ArrayPtr, MapPtr> v;
+    std::variant<Uninit, int64_t, double, char, std::string, ArrayPtr, MapPtr, StructPtr> v;
 
     Value() : v(Uninit{}) {}
     Value(int x) : v(static_cast<int64_t>(x)) {}
@@ -49,6 +56,7 @@ struct Value {
     Value(std::string x) : v(std::move(x)) {}
     Value(ArrayPtr x) : v(std::move(x)) {}
     Value(MapPtr x) : v(std::move(x)) {}
+    Value(StructPtr x) : v(std::move(x)) {}
 
     bool is_uninit() const { return std::holds_alternative<Uninit>(v); }
     bool is_int()    const { return std::holds_alternative<int64_t>(v); }
@@ -57,6 +65,7 @@ struct Value {
     bool is_str()    const { return std::holds_alternative<std::string>(v); }
     bool is_arr()    const { return std::holds_alternative<ArrayPtr>(v); }
     bool is_map()    const { return std::holds_alternative<MapPtr>(v); }
+    bool is_struct() const { return std::holds_alternative<StructPtr>(v); }
 
     void require_init(int ln, const char* name = "value") const {
         if (is_uninit()) {
@@ -87,6 +96,7 @@ struct Value {
         if (is_str()) return !std::get<std::string>(v).empty();
         if (is_arr()) return !std::get<ArrayPtr>(v)->empty();
         if (is_map()) return !std::get<MapPtr>(v)->data.empty();
+        if (is_struct()) return true;
         return false;
     }
 
@@ -121,6 +131,17 @@ struct Value {
                 out += "\"" + k + "\": " + m.data.at(k).to_string(ln, true);
             }
             return out + "}";
+        }
+        if (is_struct()) {
+            const auto& st = *std::get<StructPtr>(v);
+            std::string out = st.type_name + " { ";
+            for (size_t i = 0; i < st.field_order.size(); ++i) {
+                if (i > 0) out += ", ";
+                const auto& k = st.field_order[i];
+                const auto& fv = st.fields.at(k);
+                out += k + ": " + (fv.is_uninit() ? "<uninit>" : fv.to_string(ln, true));
+            }
+            return out + " }";
         }
         return "";
     }
@@ -193,6 +214,25 @@ inline Value mod(int ln, const Value& a, const Value& b) {
         throw RuntimeError(ln, "Arithmetic Overflow Error: INT64_MIN % -1 overflow");
     }
     return x % y;
+}
+
+// Bitwise & Shift Operators (Zero-UB)
+inline Value bit_and(int ln, const Value& a, const Value& b) { return a.as_int(ln) & b.as_int(ln); }
+inline Value bit_or(int ln, const Value& a, const Value& b)  { return a.as_int(ln) | b.as_int(ln); }
+inline Value bit_xor(int ln, const Value& a, const Value& b) { return a.as_int(ln) ^ b.as_int(ln); }
+inline Value bit_not(int ln, const Value& a)                 { return ~a.as_int(ln); }
+
+inline Value shl(int ln, const Value& a, const Value& b) {
+    int64_t x = a.as_int(ln), s = b.as_int(ln);
+    if (s < 0 || s >= 64) throw RuntimeError(ln, "Bitwise Shift Safety Error: Shift amount out of range [0, 63]");
+    if (x < 0) throw RuntimeError(ln, "Bitwise Shift Safety Error: Left-shift of negative integer");
+    return static_cast<int64_t>(static_cast<uint64_t>(x) << s);
+}
+
+inline Value shr(int ln, const Value& a, const Value& b) {
+    int64_t x = a.as_int(ln), s = b.as_int(ln);
+    if (s < 0 || s >= 64) throw RuntimeError(ln, "Bitwise Shift Safety Error: Shift amount out of range [0, 63]");
+    return x >> s;
 }
 
 // Comparisons
@@ -284,6 +324,63 @@ inline void index_set(int ln, Value& container, const Value& idx, const Value& v
     throw RuntimeError(ln, "Type Error: Target does not support index assignment");
 }
 
+// Zero-UB Struct Helpers
+inline Value make_struct(int ln,
+                         const std::string& type_name,
+                         std::initializer_list<std::pair<std::string, Value>> schema,
+                         std::initializer_list<std::pair<std::string, Value>> init_fields) {
+    auto st = std::make_shared<CStruct>();
+    st->type_name = type_name;
+    for (const auto& f : schema) {
+        st->field_order.push_back(f.first);
+        st->fields[f.first] = f.second;
+    }
+    for (const auto& kv : init_fields) {
+        auto it = st->fields.find(kv.first);
+        if (it == st->fields.end()) {
+            throw RuntimeError(ln, "Missing-Field Safety Error: Struct '" + type_name +
+                                   "' has no field '" + kv.first + "'");
+        }
+        kv.second.require_init(ln, kv.first.c_str());
+        it->second = kv.second;
+    }
+    return st;
+}
+
+inline Value field_get(int ln, const Value& obj, const std::string& field) {
+    obj.require_init(ln);
+    if (!obj.is_struct()) {
+        throw RuntimeError(ln, "Type Error: Cannot access field '." + field + "' on non-struct value");
+    }
+    const auto& st = *std::get<StructPtr>(obj.v);
+    auto it = st.fields.find(field);
+    if (it == st.fields.end()) {
+        throw RuntimeError(ln, "Missing-Field Safety Error: Struct '" + st.type_name +
+                               "' has no field '" + field + "'");
+    }
+    if (it->second.is_uninit()) {
+        throw RuntimeError(ln, "Uninitialized Field Safety Error: Read of uninitialized field '" +
+                               st.type_name + "." + field + "'");
+    }
+    return it->second;
+}
+
+inline Value field_set(int ln, Value& obj, const std::string& field, const Value& val) {
+    obj.require_init(ln);
+    val.require_init(ln);
+    if (!obj.is_struct()) {
+        throw RuntimeError(ln, "Type Error: Cannot assign field '." + field + "' on non-struct value");
+    }
+    auto& st = *std::get<StructPtr>(obj.v);
+    auto it = st.fields.find(field);
+    if (it == st.fields.end()) {
+        throw RuntimeError(ln, "Missing-Field Safety Error: Struct '" + st.type_name +
+                               "' has no field '" + field + "'");
+    }
+    it->second = val;
+    return val;
+}
+
 // Built-in Helpers
 template <typename... Args>
 inline void print(int ln, const Args&... args) {
@@ -318,57 +415,22 @@ inline Value len(int ln, const Value& container) {
     if (container.is_arr()) return static_cast<int64_t>(std::get<ArrayPtr>(container.v)->size());
     if (container.is_str()) return static_cast<int64_t>(std::get<std::string>(container.v).size());
     if (container.is_map()) return static_cast<int64_t>(std::get<MapPtr>(container.v)->data.size());
-    throw RuntimeError(ln, "Type Error: len() requires array, string, or map");
+    if (container.is_struct()) return static_cast<int64_t>(std::get<StructPtr>(container.v)->field_order.size());
+    throw RuntimeError(ln, "Type Error: len() requires array, string, map, or struct");
 }
 
 inline Value has(int ln, const Value& container, const Value& key) {
-    if (!container.is_map()) throw RuntimeError(ln, "Type Error: has() expects a map");
-    const auto& m = *std::get<MapPtr>(container.v);
-    return m.data.find(key.to_string(ln)) != m.data.end();
-}
-
-inline std::vector<Value> iterate(int ln, const Value& container) {
-    container.require_init(ln);
-    if (container.is_arr()) return *std::get<ArrayPtr>(container.v);
     if (container.is_map()) {
-        std::vector<Value> keys;
-        for (const auto& k : std::get<MapPtr>(container.v)->order) keys.emplace_back(k);
-        return keys;
+        const auto& m = *std::get<MapPtr>(container.v);
+        return m.data.find(key.to_string(ln)) != m.data.end();
     }
-    if (container.is_str()) {
-        std::vector<Value> chars;
-        for (char c : std::get<std::string>(container.v)) chars.emplace_back(c);
-        return chars;
+    if (container.is_struct()) {
+        const auto& st = *std::get<StructPtr>(container.v);
+        return st.fields.find(key.to_string(ln)) != st.fields.end();
     }
-    throw RuntimeError(ln, "Type Error: Object is not iterable");
+    throw RuntimeError(ln, "Type Error: has() expects a map or struct");
 }
 
-// --- BITWISE & SHIFT OPERATORS (ZERO-UB) ---
-inline Value bit_and(int ln, const Value& a, const Value& b) {
-    return a.as_int(ln) & b.as_int(ln);
-}
-inline Value bit_or(int ln, const Value& a, const Value& b) {
-    return a.as_int(ln) | b.as_int(ln);
-}
-inline Value bit_xor(int ln, const Value& a, const Value& b) {
-    return a.as_int(ln) ^ b.as_int(ln);
-}
-inline Value bit_not(int ln, const Value& a) {
-    return ~a.as_int(ln);
-}
-inline Value shl(int ln, const Value& a, const Value& b) {
-    int64_t x = a.as_int(ln), s = b.as_int(ln);
-    if (s < 0 || s >= 64) throw RuntimeError(ln, "Bitwise Shift Safety Error: Shift amount out of range [0, 63]");
-    if (x < 0) throw RuntimeError(ln, "Bitwise Shift Safety Error: Left-shift of negative integer");
-    return static_cast<int64_t>(static_cast<uint64_t>(x) << s);
-}
-inline Value shr(int ln, const Value& a, const Value& b) {
-    int64_t x = a.as_int(ln), s = b.as_int(ln);
-    if (s < 0 || s >= 64) throw RuntimeError(ln, "Bitwise Shift Safety Error: Shift amount out of range [0, 63]");
-    return x >> s;
-}
-
-// --- MAP DEL & KEYS ---
 inline Value del(int ln, Value& container, const Value& key) {
     if (!container.is_map()) throw RuntimeError(ln, "Type Error: del() expects a map");
     auto& m = *std::get<MapPtr>(container.v);
@@ -385,15 +447,45 @@ inline Value del(int ln, Value& container, const Value& key) {
 }
 
 inline Value keys(int ln, const Value& container) {
-    if (!container.is_map()) throw RuntimeError(ln, "Type Error: keys() expects a map");
-    const auto& m = *std::get<MapPtr>(container.v);
-    auto arr = std::make_shared<CArray>();
-    arr->reserve(m.order.size());
-    for (const auto& k : m.order) arr->emplace_back(k);
-    return arr;
+    if (container.is_map()) {
+        const auto& m = *std::get<MapPtr>(container.v);
+        auto arr = std::make_shared<CArray>();
+        arr->reserve(m.order.size());
+        for (const auto& k : m.order) arr->emplace_back(k);
+        return arr;
+    }
+    if (container.is_struct()) {
+        const auto& st = *std::get<StructPtr>(container.v);
+        auto arr = std::make_shared<CArray>();
+        arr->reserve(st.field_order.size());
+        for (const auto& k : st.field_order) arr->emplace_back(k);
+        return arr;
+    }
+    throw RuntimeError(ln, "Type Error: keys() expects a map or struct");
 }
 
-// --- EXPLICIT CASTS ---
+inline std::vector<Value> iterate(int ln, const Value& container) {
+    container.require_init(ln);
+    if (container.is_arr()) return *std::get<ArrayPtr>(container.v);
+    if (container.is_map()) {
+        std::vector<Value> out;
+        for (const auto& k : std::get<MapPtr>(container.v)->order) out.emplace_back(k);
+        return out;
+    }
+    if (container.is_struct()) {
+        std::vector<Value> out;
+        for (const auto& k : std::get<StructPtr>(container.v)->field_order) out.emplace_back(k);
+        return out;
+    }
+    if (container.is_str()) {
+        std::vector<Value> chars;
+        for (char c : std::get<std::string>(container.v)) chars.emplace_back(c);
+        return chars;
+    }
+    throw RuntimeError(ln, "Type Error: Object is not iterable");
+}
+
+// Explicit Casts
 inline Value cast_int(int ln, const Value& v) {
     v.require_init(ln);
     if (v.is_str()) {
@@ -420,7 +512,7 @@ inline Value cast_string(int ln, const Value& v) {
     return v.to_string(ln, false);
 }
 
-// --- SAFE PRINTF & SCANF ---
+// Safe printf & scanf
 inline void c_printf(int ln, const Value& fmt_val, std::initializer_list<Value> args_list) {
     fmt_val.require_init(ln);
     if (!fmt_val.is_str()) throw RuntimeError(ln, "Format Error: printf() first argument must be a string");

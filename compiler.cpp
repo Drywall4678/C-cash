@@ -7,11 +7,17 @@
 
 namespace {
 
+struct StructFieldDef {
+    std::string name;
+    std::string default_expr;
+};
+
 class CppCodegen {
     const std::vector<Token>& tokens;
     size_t pos = 0;
     std::ostringstream top_funcs;
     std::ostringstream main_body;
+    std::unordered_map<std::string, std::vector<StructFieldDef>> struct_defs;
     int indent_level = 2;
     int switch_counter = 0;
 
@@ -59,18 +65,13 @@ class CppCodegen {
         return out + "\"";
     }
 
-    bool is_type_decl(TokKind k) const {
-        return k == TokKind::LET || k == TokKind::INT || k == TokKind::FLOAT ||
-               k == TokKind::CHAR || k == TokKind::STRING_TYPE ||
-               k == TokKind::MAP_TYPE || k == TokKind::VOID;
-    }
-
 public:
     explicit CppCodegen(const std::vector<Token>& toks) : tokens(toks) {}
 
     std::string generate() {
         while (!check(TokKind::END)) {
-            if (check(TokKind::FN)) compile_function();
+            if (check(TokKind::STRUCT)) compile_struct_def();
+            else if (check(TokKind::FN)) compile_function();
             else compile_stmt(main_body);
         }
 
@@ -91,6 +92,31 @@ public:
     }
 
 private:
+    void compile_struct_def() {
+        int ln = cur().line, col = cur().col;
+        consume(TokKind::STRUCT, "Expected 'struct'");
+        std::string name = consume(TokKind::ID, "Expected struct name").val;
+        if (struct_defs.count(name)) {
+            throw CError(ln, col, "Duplicate struct definition '" + name + "'", false);
+        }
+        consume_punct("{", "Expected '{' after struct name");
+
+        std::vector<StructFieldDef> fields;
+        while (!check_punct("}") && !check(TokKind::END)) {
+            match(TokKind::LET); // optional `let` prefix on struct fields
+            std::string fname = consume(TokKind::ID, "Expected field name").val;
+            std::string def_expr = "Value{}";
+            if (match_op("=")) {
+                def_expr = compile_expr();
+            }
+            consume_punct(";", "Expected ';' after struct field");
+            fields.push_back({fname, def_expr});
+        }
+        consume_punct("}", "Expected '}' closing struct definition");
+        match_punct(";");
+        struct_defs[name] = std::move(fields);
+    }
+
     void compile_function() {
         int ln = cur().line;
         consume(TokKind::FN, "Expected 'fn'");
@@ -100,7 +126,7 @@ private:
         std::vector<std::string> params;
         if (!check_punct(")")) {
             do {
-                if (is_type_decl(cur().kind)) ++pos;
+                match(TokKind::LET); // optional `let` on parameters
                 params.push_back(consume(TokKind::ID, "Expected parameter name").val);
             } while (match_punct(","));
         }
@@ -132,13 +158,19 @@ private:
     }
 
     void compile_stmt(std::ostringstream& out) {
-        int ln = cur().line;
+        int ln = cur().line, col = cur().col;
         if (match_punct(";")) return;
 
-        // Variable declaration (only if not a cast like `int(x)`)
-        if (is_type_decl(cur().kind) && !(peek().kind == TokKind::PUNCT && peek().val == "(")) {
-            ++pos;
-            std::string name = consume(TokKind::ID, "Expected variable name").val;
+        // Helpful error if old C-style type keyword is used to declare a variable
+        if ((check(TokKind::INT) || check(TokKind::FLOAT) ||
+             check(TokKind::CHAR) || check(TokKind::STRING_TYPE) ||
+             check(TokKind::MAP_TYPE)) && peek().kind == TokKind::ID) {
+            throw CError(ln, col, "Use 'let' to declare variables (e.g. 'let " + peek().val + " = ...;')", false);
+        }
+
+        // Single unified variable declaration: let x = ...; or let x;
+        if (match(TokKind::LET)) {
+            std::string name = consume(TokKind::ID, "Expected variable name after 'let'").val;
             if (match_op("=")) {
                 std::string rhs = compile_expr();
                 consume_punct(";", "Expected ';'");
@@ -147,15 +179,6 @@ private:
                 consume_punct(";", "Expected ';'");
                 out << ind() << "Value " << safe_ident(name) << ";\n";
             }
-            return;
-        }
-
-        if (match(TokKind::CHANGE)) {
-            std::string name = consume(TokKind::ID, "Expected variable name after 'change'").val;
-            consume_op("=", "Expected '='");
-            std::string rhs = compile_expr();
-            consume_punct(";", "Expected ';'");
-            out << ind() << safe_ident(name) << " = " << rhs << ";\n";
             return;
         }
 
@@ -236,7 +259,6 @@ private:
             return;
         }
 
-        // switch (expr) { case v1: ... default: ... }
         if (match(TokKind::SWITCH)) {
             int sw_id = ++switch_counter;
             consume_punct("(", "Expected '(' after 'switch'");
@@ -338,14 +360,36 @@ private:
             }
         }
         std::string lhs = compile_or();
-        if (match_op("=")) {
-            std::string rhs = compile_assign();
-            const std::string prefix = "index_get(";
-            if (lhs.rfind(prefix, 0) == 0 && lhs.back() == ')') {
-                std::string inner = lhs.substr(prefix.size(), lhs.size() - prefix.size() - 1);
-                return "index_set(" + inner + ", " + rhs + ")";
+        if (cur().kind == TokKind::OP) {
+            const std::string& op = cur().val;
+            if (op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=") {
+                ++pos;
+                std::string rhs = compile_assign();
+
+                const std::string idx_prefix = "index_get(";
+                if (lhs.rfind(idx_prefix, 0) == 0 && lhs.back() == ')') {
+                    std::string inner = lhs.substr(idx_prefix.size(), lhs.size() - idx_prefix.size() - 1);
+                    if (op != "=") {
+                        std::string fn = (op == "+=") ? "add" : (op == "-=") ? "sub" :
+                                         (op == "*=") ? "mul" : (op == "/=") ? "div" : "mod";
+                        rhs = fn + "(" + std::to_string(ln) + ", " + lhs + ", " + rhs + ")";
+                    }
+                    return "index_set(" + inner + ", " + rhs + ")";
+                }
+
+                const std::string fld_prefix = "field_get(";
+                if (lhs.rfind(fld_prefix, 0) == 0 && lhs.back() == ')') {
+                    std::string inner = lhs.substr(fld_prefix.size(), lhs.size() - fld_prefix.size() - 1);
+                    if (op != "=") {
+                        std::string fn = (op == "+=") ? "add" : (op == "-=") ? "sub" :
+                                         (op == "*=") ? "mul" : (op == "/=") ? "div" : "mod";
+                        rhs = fn + "(" + std::to_string(ln) + ", " + lhs + ", " + rhs + ")";
+                    }
+                    return "field_set(" + inner + ", " + rhs + ")";
+                }
+
+                throw CError(ln, col, "Invalid assignment target", false);
             }
-            throw CError(ln, col, "Invalid assignment target", false);
         }
         return lhs;
     }
@@ -480,6 +524,9 @@ private:
                 std::string idx = compile_expr();
                 consume_punct("]", "Expected ']'");
                 expr = "index_get(" + std::to_string(ln) + ", " + expr + ", " + idx + ")";
+            } else if (match_punct(".")) {
+                std::string field = consume(TokKind::ID, "Expected field name after '.'").val;
+                expr = "field_get(" + std::to_string(ln) + ", " + expr + ", " + escape_cpp_str(field) + ")";
             } else if (match_op("++")) {
                 expr = "(" + expr + " = add(" + std::to_string(ln) + ", " + expr + ", Value(1)))";
             } else if (match_op("--")) {
@@ -514,13 +561,13 @@ private:
         if (match(TokKind::TRUE_LIT))  return "Value(1)";
         if (match(TokKind::FALSE_LIT)) return "Value(0)";
 
-        // Explicit type casts: int(x), float(x), char(x), string(x)
+        // Type conversion functions: int(x), float(x), char(x), string(x)
         if ((check(TokKind::INT) || check(TokKind::FLOAT) ||
              check(TokKind::CHAR) || check(TokKind::STRING_TYPE)) &&
             peek().kind == TokKind::PUNCT && peek().val == "(") {
             TokKind ck = tokens[pos++].kind;
             auto args = parse_arg_list();
-            if (args.size() != 1) throw CError(ln, col, "Type cast expects exactly 1 argument", false);
+            if (args.size() != 1) throw CError(ln, col, "Conversion function expects exactly 1 argument", false);
             std::string fn = (ck == TokKind::INT) ? "cast_int" :
                              (ck == TokKind::FLOAT) ? "cast_float" :
                              (ck == TokKind::CHAR) ? "cast_char" : "cast_string";
@@ -546,7 +593,6 @@ private:
             return call + ")";
         }
 
-        // printf(fmt, ...)
         if (match(TokKind::PRINTF)) {
             auto args = parse_arg_list();
             if (args.empty()) throw CError(ln, col, "printf() requires a format string", false);
@@ -558,7 +604,6 @@ private:
             return "(c_printf(" + std::to_string(ln) + ", " + args[0] + ", {" + rest + "}), Value(0))";
         }
 
-        // scanf(fmt)
         if (match(TokKind::SCANF)) {
             auto args = parse_arg_list();
             if (args.size() != 1) throw CError(ln, col, "scanf() expects 1 format string argument", false);
@@ -601,9 +646,34 @@ private:
             return "(" + inner + ")";
         }
 
-        // Identifier or user function call
+        // Identifier, Struct Literal, or Function Call
         if (check(TokKind::ID)) {
             std::string name = tokens[pos++].val;
+
+            // Struct instantiation: StructName { field: val, ... }
+            if (check_punct("{") && struct_defs.count(name)) {
+                consume_punct("{", "");
+                std::string init_list;
+                if (!check_punct("}")) {
+                    do {
+                        std::string fname = consume(TokKind::ID, "Expected field name in struct literal").val;
+                        consume_punct(":", "Expected ':' after field name");
+                        std::string fval = compile_expr();
+                        if (!init_list.empty()) init_list += ", ";
+                        init_list += "{" + escape_cpp_str(fname) + ", " + fval + "}";
+                    } while (match_punct(","));
+                }
+                consume_punct("}", "Expected '}' closing struct literal");
+
+                std::string schema_list;
+                for (const auto& f : struct_defs[name]) {
+                    if (!schema_list.empty()) schema_list += ", ";
+                    schema_list += "{" + escape_cpp_str(f.name) + ", " + f.default_expr + "}";
+                }
+                return "make_struct(" + std::to_string(ln) + ", " + escape_cpp_str(name) +
+                       ", {" + schema_list + "}, {" + init_list + "})";
+            }
+
             if (check_punct("(")) {
                 auto args = parse_arg_list();
                 std::string call = safe_fn(name) + "(";

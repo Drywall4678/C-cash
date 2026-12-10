@@ -10,11 +10,21 @@ struct BreakSignal    { Token tok; };
 struct ContinueSignal { Token tok; };
 
 struct FuncDef {
-    VarType ret_type;
-    std::vector<std::pair<VarType, std::string>> params;
+    std::vector<std::string> params;
     size_t body_pos;
     int decl_line;
     int decl_col;
+};
+
+struct StructFieldSchema {
+    std::string name;
+    bool has_default = false;
+    size_t default_pos = 0;
+};
+
+struct StructDef {
+    std::string name;
+    std::vector<StructFieldSchema> fields;
 };
 
 class Interpreter {
@@ -25,6 +35,7 @@ class Interpreter {
     int loop_depth = 0;
     int switch_depth = 0;
     std::unordered_map<std::string, FuncDef> functions;
+    std::unordered_map<std::string, StructDef> structs;
     std::vector<size_t> top_level_stmts;
     std::vector<std::unordered_map<std::string, VarSlot>> scopes;
     std::unordered_set<std::string> mutated_this_stmt;
@@ -65,23 +76,17 @@ class Interpreter {
         return tok.val;
     }
 
-    bool is_type_token(TokKind k) const {
+    bool is_legacy_type_token(TokKind k) const {
         return k == TokKind::INT || k == TokKind::FLOAT ||
                k == TokKind::CHAR || k == TokKind::STRING_TYPE ||
-               k == TokKind::MAP_TYPE || k == TokKind::LET;
+               k == TokKind::MAP_TYPE || k == TokKind::VOID;
     }
 
-    VarType parse_type() {
+    bool is_cast_call() const {
         TokKind k = peek().kind;
-        if (k == TokKind::INT)         { consume(); return VarType::INT; }
-        if (k == TokKind::FLOAT)       { consume(); return VarType::FLOAT; }
-        if (k == TokKind::CHAR)        { consume(); return VarType::CHAR; }
-        if (k == TokKind::STRING_TYPE) { consume(); return VarType::STRING; }
-        if (k == TokKind::MAP_TYPE)    { consume(); return VarType::MAP; }
-        if (k == TokKind::LET)         { consume(); return VarType::AUTO; }
-        if (k == TokKind::VOID)        { consume(); return VarType::VOID; }
-        std::string got = (k == TokKind::END) ? "end of file" : ("'" + peek().val + "'");
-        throw err("Syntax Error: Expected type name (int, float, char, string, map, let, void), got " + got, false);
+        return (k == TokKind::INT || k == TokKind::FLOAT ||
+                k == TokKind::CHAR || k == TokKind::STRING_TYPE) &&
+               peek(1).val == "(";
     }
 
     Value get_var(const std::string& name, const Token& ref_tok) {
@@ -98,23 +103,7 @@ class Interpreter {
         throw err_at(ref_tok, "Reference Error: Undefined variable '" + name + "'");
     }
 
-    void assign_value(Value& target, Value val, const std::string& name, bool allow_type_change, const Token& tok) {
-        if (!allow_type_change && target.index() != val.index()) {
-            if (std::holds_alternative<std::string>(target) || std::holds_alternative<std::string>(val) ||
-                std::holds_alternative<ArrayPtr>(target) || std::holds_alternative<ArrayPtr>(val) ||
-                std::holds_alternative<MapPtr>(target) || std::holds_alternative<MapPtr>(val)) {
-                throw err_at(tok, "Type Error: Cannot assign " + type_name(val) + " to " + type_name(target) +
-                                  " '" + name + "' (use 'change " + name + " = ...' to switch types)");
-            }
-            VarType existing_type = std::holds_alternative<int>(target) ? VarType::INT :
-                                    std::holds_alternative<double>(target) ? VarType::FLOAT : VarType::CHAR;
-            target = cast_value(val, existing_type, tok.line, tok.col);
-        } else {
-            target = std::move(val);
-        }
-    }
-
-    void set_var(const std::string& name, Value val, bool is_decl, bool is_init, bool allow_type_change, const Token& tok) {
+    void set_var(const std::string& name, Value val, bool is_decl, bool is_init, const Token& tok) {
         if (is_decl) {
             scopes.back()[name] = VarSlot{std::move(val), is_init};
             return;
@@ -122,7 +111,7 @@ class Interpreter {
         for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
             auto found = it->find(name);
             if (found != it->end()) {
-                assign_value(found->second.val, std::move(val), name, allow_type_change, tok);
+                found->second.val = std::move(val);
                 found->second.initialized = true;
                 return;
             }
@@ -130,7 +119,7 @@ class Interpreter {
         throw err_at(tok, "Reference Error: Undefined variable '" + name + "'");
     }
 
-    void set_array_elem(const std::string& name, int idx, Value val, bool allow_type_change, const Token& tok) {
+    void set_array_elem(const std::string& name, int idx, Value val, const Token& tok) {
         Value arr_val = get_var(name, tok);
         if (!std::holds_alternative<ArrayPtr>(arr_val)) {
             throw err_at(tok, "Type Error: '" + name + "' is not an array");
@@ -141,7 +130,7 @@ class Interpreter {
                               " is outside array '" + name + "' (valid indices: 0.." +
                               (elems.empty() ? "none - array is empty" : std::to_string(elems.size() - 1)) + ")");
         }
-        assign_value(elems[idx], std::move(val), name + "[" + std::to_string(idx) + "]", allow_type_change, tok);
+        elems[idx] = std::move(val);
     }
 
     void set_map_elem(const std::string& name, const Value& key, Value val, const Token& name_tok, const Token& key_tok) {
@@ -163,6 +152,34 @@ class Interpreter {
         } else {
             it->second = std::move(val);
         }
+    }
+
+    Value get_struct_field(const Value& obj, const std::string& field, const Token& dot_tok) {
+        if (!std::holds_alternative<StructPtr>(obj)) {
+            throw err_at(dot_tok, "Type Error: Cannot access field '." + field + "' on non-struct type " + type_name(obj));
+        }
+        const auto& st = *std::get<StructPtr>(obj);
+        auto it = st.fields.find(field);
+        if (it == st.fields.end()) {
+            throw err_at(dot_tok, "Missing-Field Safety Error: Struct '" + st.type_name + "' has no field '" + field + "'");
+        }
+        if (!it->second.initialized) {
+            throw err_at(dot_tok, "Uninitialized Field Safety Error: Read of uninitialized field '" + st.type_name + "." + field + "'");
+        }
+        return it->second.val;
+    }
+
+    void set_struct_field(const Value& obj, const std::string& field, Value val, const Token& dot_tok) {
+        if (!std::holds_alternative<StructPtr>(obj)) {
+            throw err_at(dot_tok, "Type Error: Cannot assign field '." + field + "' on non-struct type " + type_name(obj));
+        }
+        auto& st = *std::get<StructPtr>(obj);
+        auto it = st.fields.find(field);
+        if (it == st.fields.end()) {
+            throw err_at(dot_tok, "Missing-Field Safety Error: Struct '" + st.type_name + "' has no field '" + field + "'");
+        }
+        it->second.val = std::move(val);
+        it->second.initialized = true;
     }
 
     void skip_block() {
@@ -237,7 +254,7 @@ class Interpreter {
         else exec_stmt();
     }
 
-    ArrayPtr parse_array_literal(const Token& open_tok, VarType elem_type = VarType::AUTO) {
+    ArrayPtr parse_array_literal(const Token& open_tok) {
         consume("[");
         auto arr = std::make_shared<CArray>();
         if (peek().val != "]") {
@@ -245,9 +262,7 @@ class Interpreter {
                 if (arr->elements.size() >= MAX_ARRAY_LEN) {
                     throw err_at(open_tok, "Security Sandbox Error: Array literal exceeds maximum capacity");
                 }
-                Token elem_tok = peek();
-                Value val = eval_expr();
-                arr->elements.push_back(elem_type == VarType::AUTO ? std::move(val) : cast_value(val, elem_type, elem_tok.line, elem_tok.col));
+                arr->elements.push_back(eval_expr());
                 if (peek().val == ",") consume(",");
                 else break;
             }
@@ -284,152 +299,78 @@ class Interpreter {
         return m;
     }
 
-    Value parse_initializer_value(VarType target_type, const Token& name_tok) {
-        if (peek().val == "{") return parse_map_literal(peek());
-        if (peek().val == "[") return parse_array_literal(peek(), target_type);
-        Token val_tok = peek();
-        Value raw = eval_expr();
-        if (target_type == VarType::AUTO) return raw;
-        return cast_value(raw, target_type, val_tok.line, val_tok.col);
-        (void)name_tok;
+    StructPtr instantiate_struct(const std::string& struct_name, const Token& name_tok) {
+        auto it = structs.find(struct_name);
+        if (it == structs.end()) {
+            throw err_at(name_tok, "Reference Error: Unknown struct '" + struct_name + "'");
+        }
+        const StructDef& def = it->second;
+        auto instance = std::make_shared<CStruct>();
+        instance->type_name = struct_name;
+
+        size_t saved_pos = pos;
+        for (const auto& f : def.fields) {
+            instance->field_order.push_back(f.name);
+            if (f.has_default) {
+                pos = f.default_pos;
+                Value def_val = eval_expr();
+                instance->fields[f.name] = StructFieldSlot{std::move(def_val), true};
+            } else {
+                instance->fields[f.name] = StructFieldSlot{0, false};
+            }
+        }
+        pos = saved_pos;
+
+        consume("{");
+        if (peek().val != "}") {
+            while (true) {
+                Token f_tok = peek();
+                if (f_tok.kind != TokKind::ID) {
+                    throw err("Syntax Error: Expected field name in '" + struct_name + "' literal", false);
+                }
+                std::string fname = consume();
+                auto f_it = instance->fields.find(fname);
+                if (f_it == instance->fields.end()) {
+                    throw err_at(f_tok, "Missing-Field Safety Error: Struct '" + struct_name + "' has no field '" + fname + "'");
+                }
+                consume(":");
+                Value fval = eval_expr();
+                f_it->second = StructFieldSlot{std::move(fval), true};
+
+                if (peek().val == ",") consume(",");
+                else break;
+            }
+        }
+        consume("}");
+        return instance;
     }
 
-    void exec_decl(bool is_global = false) {
-        VarType t = parse_type();
-        if (t == VarType::VOID) throw err("Type Error: Variable cannot have type 'void'", false);
+    Value parse_initializer_value() {
+        if (peek().val == "{") return parse_map_literal(peek());
+        if (peek().val == "[") return parse_array_literal(peek());
+        return eval_expr();
+    }
+
+    void exec_let_decl(bool is_global = false) {
+        consume("let");
         while (true) {
             Token name_tok = peek();
-            if (name_tok.kind != TokKind::ID) throw err("Syntax Error: Expected variable name, got '" + name_tok.val + "'", false);
+            if (name_tok.kind != TokKind::ID) {
+                throw err("Syntax Error: Expected variable name after 'let', got '" + name_tok.val + "'", false);
+            }
             std::string name = consume();
-
-            if (t == VarType::AUTO) {
-                if (peek().val != "=") {
-                    throw err_at(name_tok, "Syntax Error: Type-inferred 'let " + name + "' requires an initial value (e.g., let " + name + " = 0;)", false);
-                }
+            if (peek().val == "=") {
                 consume("=");
-                Value val = parse_initializer_value(VarType::AUTO, name_tok);
+                Value val = parse_initializer_value();
                 if (is_global) scopes[0][name] = VarSlot{std::move(val), true};
-                else set_var(name, std::move(val), true, true, false, name_tok);
-            } else if (t == VarType::MAP) {
-                if (peek().val == "[") {
-                    throw err_at(name_tok, "Syntax Error: Use 'map " + name + ";' instead of bracket size syntax for hash maps", false);
-                }
-                MapPtr m = std::make_shared<CMap>();
-                if (peek().val == "=") {
-                    consume("=");
-                    if (peek().val == "{") {
-                        m = parse_map_literal(peek());
-                    } else {
-                        Token rhs_tok = peek();
-                        Value rhs = eval_expr();
-                        if (!std::holds_alternative<MapPtr>(rhs)) {
-                            throw err_at(rhs_tok, "Type Error: Cannot initialize map '" + name + "' with " + type_name(rhs));
-                        }
-                        m = std::get<MapPtr>(rhs);
-                    }
-                }
-                if (is_global) scopes[0][name] = VarSlot{m, true};
-                else set_var(name, m, true, true, false, name_tok);
-            } else if (peek().val == "[") {
-                consume("[");
-                int size = -1;
-                if (peek().val != "]") {
-                    Token sz_tok = peek();
-                    size = to_int(eval_expr(), sz_tok.line, sz_tok.col);
-                    if (size < 0) throw err_at(sz_tok, "Undefined Behavior Blocked: Array size cannot be negative (" + std::to_string(size) + ")");
-                    if (static_cast<size_t>(size) > MAX_ARRAY_LEN) {
-                        throw err_at(sz_tok, "Security Sandbox Error: Array size " + std::to_string(size) + " exceeds maximum safe capacity (" + std::to_string(MAX_ARRAY_LEN) + ")");
-                    }
-                }
-                consume("]");
-
-                auto arr = std::make_shared<CArray>();
-                if (peek().val == "=") {
-                    consume("=");
-                    std::string open_b = peek().val;
-                    if (open_b != "{" && open_b != "[") {
-                        throw err("Syntax Error: Expected '{' or '[' for array initializer", false);
-                    }
-                    std::string close_b = (open_b == "{") ? "}" : "]";
-                    consume(open_b);
-                    if (peek().val != close_b) {
-                        while (true) {
-                            if (arr->elements.size() >= MAX_ARRAY_LEN) {
-                                throw err("Security Sandbox Error: Array initializer exceeds maximum capacity");
-                            }
-                            Token elem_tok = peek();
-                            arr->elements.push_back(cast_value(eval_expr(), t, elem_tok.line, elem_tok.col));
-                            if (peek().val == ",") consume(",");
-                            else break;
-                        }
-                    }
-                    consume(close_b);
-                    if (size >= 0) {
-                        if (static_cast<int>(arr->elements.size()) > size) {
-                            throw err_at(name_tok, "Undefined Behavior Blocked (Buffer Overflow): Too many initializers (" +
-                                                   std::to_string(arr->elements.size()) + ") for array '" + name + "[" + std::to_string(size) + "]'");
-                        }
-                        while (static_cast<int>(arr->elements.size()) < size) {
-                            arr->elements.push_back(cast_value(0, t, name_tok.line, name_tok.col));
-                        }
-                    }
-                } else {
-                    if (size < 0) throw err_at(name_tok, "Syntax Error: Array '" + name + "' requires either a size or an initializer list", false);
-                    arr->elements.assign(size, cast_value(0, t, name_tok.line, name_tok.col));
-                }
-
-                if (is_global) scopes[0][name] = VarSlot{arr, true};
-                else set_var(name, arr, true, true, false, name_tok);
+                else set_var(name, std::move(val), true, true, name_tok);
             } else {
-                Value val = cast_value(0, t, name_tok.line, name_tok.col);
-                bool has_init = false;
-                if (peek().val == "=") {
-                    consume("=");
-                    Token val_tok = peek();
-                    val = cast_value(eval_expr(), t, val_tok.line, val_tok.col);
-                    has_init = true;
-                }
-                if (is_global) scopes[0][name] = VarSlot{std::move(val), true};
-                else set_var(name, std::move(val), true, has_init, false, name_tok);
+                if (is_global) scopes[0][name] = VarSlot{0, false};
+                else set_var(name, 0, true, false, name_tok);
             }
 
             if (peek().val == ",") consume(",");
             else break;
-        }
-    }
-
-    void exec_change() {
-        consume("change");
-        Token name_tok = peek();
-        if (name_tok.kind != TokKind::ID) throw err("Syntax Error: Expected variable name after 'change'", false);
-        std::string name = consume();
-        mark_mutated(name, name_tok);
-
-        if (peek().val == "[") {
-            consume("[");
-            Token idx_tok = peek();
-            Value idx_val = eval_expr();
-            consume("]");
-            consume("=");
-            Value new_val = parse_initializer_value(VarType::AUTO, name_tok);
-
-            Value target_container = get_var(name, name_tok);
-            if (std::holds_alternative<MapPtr>(target_container)) {
-                set_map_elem(name, idx_val, std::move(new_val), name_tok, idx_tok);
-            } else {
-                int idx = to_int(idx_val, idx_tok.line, idx_tok.col);
-                set_array_elem(name, idx, std::move(new_val), true, name_tok);
-            }
-        } else {
-            bool found_var = false;
-            for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
-                if (it->find(name) != it->end()) { found_var = true; break; }
-            }
-            if (!found_var) throw err_at(name_tok, "Reference Error: Undefined variable '" + name + "'");
-
-            consume("=");
-            Value new_val = parse_initializer_value(VarType::AUTO, name_tok);
-            set_var(name, std::move(new_val), false, true, true, name_tok);
         }
     }
 
@@ -440,7 +381,8 @@ class Interpreter {
         Value target = eval_expr();
         consume(")");
 
-        if (std::holds_alternative<ArrayPtr>(target) || std::holds_alternative<MapPtr>(target) || std::holds_alternative<double>(target)) {
+        if (std::holds_alternative<ArrayPtr>(target) || std::holds_alternative<MapPtr>(target) ||
+            std::holds_alternative<StructPtr>(target) || std::holds_alternative<double>(target)) {
             throw err_at(expr_tok, "Type Error: switch() expression must be int, char, or string, got " + type_name(target));
         }
 
@@ -454,7 +396,6 @@ class Interpreter {
         };
         std::vector<CaseEntry> cases;
         size_t default_pos = std::string::npos;
-        Token default_tok = open_tok;
 
         int brace_depth = 1;
         while (brace_depth > 0) {
@@ -470,7 +411,8 @@ class Interpreter {
                 consume("case");
                 Token val_tok = peek();
                 Value case_val = eval_expr();
-                if (std::holds_alternative<ArrayPtr>(case_val) || std::holds_alternative<MapPtr>(case_val) || std::holds_alternative<double>(case_val)) {
+                if (std::holds_alternative<ArrayPtr>(case_val) || std::holds_alternative<MapPtr>(case_val) ||
+                    std::holds_alternative<StructPtr>(case_val) || std::holds_alternative<double>(case_val)) {
                     throw err_at(val_tok, "Type Error: case label must be int, char, or string, got " + type_name(case_val));
                 }
                 consume(":");
@@ -479,7 +421,6 @@ class Interpreter {
                 if (default_pos != std::string::npos) {
                     throw err("Syntax Error: Multiple 'default' labels inside the same switch statement", false);
                 }
-                default_tok = peek();
                 consume("default");
                 consume(":");
                 default_pos = pos;
@@ -642,7 +583,7 @@ class Interpreter {
         }
     }
 
-    int exec_scanf() {
+    Value exec_scanf() {
         consume("scanf");
         consume("(");
         Token fmt_tok = peek();
@@ -651,6 +592,27 @@ class Interpreter {
         }
         std::string fmt = consume();
 
+        // Functional form: let x = scanf("%d");
+        if (peek().val == ")") {
+            consume(")");
+            std::cin >> std::ws;
+            std::string buf;
+            while (std::cin.peek() != EOF && !std::isspace(std::cin.peek())) {
+                if (buf.size() >= MAX_SCANF_INPUT) {
+                    throw err_at(fmt_tok, "Buffer Overflow Blocked: scanf() input exceeds maximum safe length");
+                }
+                char ch = static_cast<char>(std::cin.get());
+                if (ch == '\0') throw err_at(fmt_tok, "Security Error: Null-byte injection blocked in scanf()");
+                buf.push_back(ch);
+            }
+            if (fmt == "%d" || fmt == "%i") return to_int(buf, fmt_tok.line, fmt_tok.col);
+            if (fmt == "%f") return to_double(buf, fmt_tok.line, fmt_tok.col);
+            if (fmt == "%c") return buf.empty() ? '\0' : buf[0];
+            if (fmt == "%s") return buf;
+            throw err_at(fmt_tok, "Format String Error: Unsupported scanf() format '" + fmt + "'");
+        }
+
+        // C-style form: scanf("%d", &x)
         struct ScanTarget {
             std::string name;
             Token tok;
@@ -695,140 +657,39 @@ class Interpreter {
                     if (!std::cin.get(c) || c != '%') return items_read;
                     continue;
                 }
-
-                size_t max_len = MAX_SCANF_INPUT;
-                if (std::isdigit(static_cast<unsigned char>(fmt[i]))) {
-                    size_t custom_width = 0;
-                    while (i < fmt.size() && std::isdigit(static_cast<unsigned char>(fmt[i]))) {
-                        custom_width = custom_width * 10 + (fmt[i] - '0');
-                        if (custom_width > MAX_SCANF_INPUT) {
-                            throw err_at(fmt_tok, "Buffer Overflow Blocked: scanf() width limit exceeds maximum safe input size (" + std::to_string(MAX_SCANF_INPUT) + ")");
-                        }
-                        i++;
-                    }
-                    if (custom_width == 0) throw err_at(fmt_tok, "Format String Error: Width specifier in scanf() cannot be 0");
-                    max_len = custom_width;
-                }
-
-                if (i >= fmt.size()) throw err_at(fmt_tok, "Format String Error: Incomplete format specifier in scanf()");
                 char spec = fmt[i];
-                if (spec == 'n' || spec == 'p') {
-                    throw err_at(fmt_tok, std::string("Security Error: Dangerous format specifier %") + spec + " is forbidden in scanf()");
-                }
-                if (arg_idx >= targets.size()) {
-                    throw err_at(fmt_tok, "Format String Error: Too few target variables for scanf()");
-                }
-
+                if (arg_idx >= targets.size()) throw err_at(fmt_tok, "Format String Error: Too few target variables for scanf()");
                 const ScanTarget& target = targets[arg_idx++];
-                VarSlot* slot_ptr = nullptr;
-                for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
-                    auto found = it->find(target.name);
-                    if (found != it->end()) { slot_ptr = &found->second; break; }
-                }
-                if (!slot_ptr) throw err_at(target.tok, "Reference Error: Undefined variable '" + target.name + "'");
 
-                Value current_val = slot_ptr->val;
-                bool is_map_target = false;
-                if (target.has_subscript) {
-                    if (std::holds_alternative<ArrayPtr>(current_val)) {
-                        int idx = to_int(target.subscript_val, target.subscript_tok.line, target.subscript_tok.col);
-                        const auto& elems = std::get<ArrayPtr>(current_val)->elements;
-                        if (idx < 0 || static_cast<size_t>(idx) >= elems.size()) {
-                            throw err_at(target.tok, "Undefined Behavior Blocked (Out-of-Bounds Write): Index " + std::to_string(idx) +
-                                                     " is outside array '" + target.name + "'");
-                        }
-                        current_val = elems[idx];
-                    } else if (std::holds_alternative<MapPtr>(current_val)) {
-                        is_map_target = true;
-                        if (spec == 'd') current_val = 0;
-                        else if (spec == 'f') current_val = 0.0;
-                        else if (spec == 'c') current_val = '\0';
-                        else if (spec == 's') current_val = std::string("");
-                    } else {
-                        throw err_at(target.tok, "Type Error: '" + target.name + "' is not an array or map");
-                    }
+                std::cin >> std::ws;
+                if (std::cin.peek() == EOF) return items_read;
+                std::string buf;
+                while (std::cin.peek() != EOF && !std::isspace(std::cin.peek())) {
+                    if (buf.size() >= MAX_SCANF_INPUT) return items_read;
+                    buf.push_back(static_cast<char>(std::cin.get()));
                 }
+                if (buf.empty()) return items_read;
 
                 Value parsed_val;
-                if (spec == 'c') {
-                    if (!std::holds_alternative<char>(current_val) && !std::holds_alternative<int>(current_val)) {
-                        throw err_at(target.tok, "Type Error: %c requires a char or int variable, got " + type_name(current_val));
-                    }
-                    char ch;
-                    if (!std::cin.get(ch)) return items_read;
-                    parsed_val = std::holds_alternative<char>(current_val) ? Value(ch) : Value(static_cast<int>(ch));
-                } else {
-                    std::cin >> std::ws;
-                    if (std::cin.peek() == EOF) return items_read;
-
-                    std::string buf;
-                    buf.reserve(std::min<size_t>(max_len, 256));
-                    while (std::cin.peek() != EOF && !std::isspace(std::cin.peek())) {
-                        if (buf.size() >= max_len) {
-                            while (std::cin.peek() != EOF && !std::isspace(std::cin.peek())) std::cin.get();
-                            return items_read;
-                        }
-                        char ch = static_cast<char>(std::cin.get());
-                        if (ch == '\0') {
-                            throw err_at(target.tok, "Security Error: Null-byte injection blocked in scanf() input");
-                        }
-                        buf.push_back(ch);
-                    }
-                    if (buf.empty()) return items_read;
-
-                    if (spec == 'd') {
-                        if (!std::holds_alternative<int>(current_val)) {
-                            throw err_at(target.tok, "Type Error: %d requires an int variable, got " + type_name(current_val));
-                        }
-                        try {
-                            size_t idx = 0;
-                            int v = std::stoi(buf, &idx);
-                            if (idx != buf.size()) return items_read;
-                            parsed_val = v;
-                        } catch (...) {
-                            return items_read;
-                        }
-                    } else if (spec == 'f') {
-                        if (!std::holds_alternative<double>(current_val)) {
-                            throw err_at(target.tok, "Type Error: %f requires a float variable, got " + type_name(current_val));
-                        }
-                        try {
-                            size_t idx = 0;
-                            double d = std::stod(buf, &idx);
-                            if (idx != buf.size() || !std::isfinite(d)) return items_read;
-                            parsed_val = d;
-                        } catch (...) {
-                            return items_read;
-                        }
-                    } else if (spec == 's') {
-                        if (!std::holds_alternative<std::string>(current_val)) {
-                            throw err_at(target.tok, "Type Error: %s requires a string variable, got " + type_name(current_val));
-                        }
-                        parsed_val = std::move(buf);
-                    } else {
-                        throw err_at(fmt_tok, std::string("Format String Error: Unsupported scanf specifier %") + spec);
-                    }
-                }
+                if (spec == 'd') parsed_val = to_int(buf, target.tok.line, target.tok.col);
+                else if (spec == 'f') parsed_val = to_double(buf, target.tok.line, target.tok.col);
+                else if (spec == 'c') parsed_val = buf[0];
+                else if (spec == 's') parsed_val = std::move(buf);
+                else throw err_at(fmt_tok, std::string("Format String Error: Unsupported scanf specifier %") + spec);
 
                 if (target.has_subscript) {
-                    if (is_map_target) {
+                    Value container = get_var(target.name, target.tok);
+                    if (std::holds_alternative<MapPtr>(container)) {
                         set_map_elem(target.name, target.subscript_val, std::move(parsed_val), target.tok, target.subscript_tok);
                     } else {
                         int idx = to_int(target.subscript_val, target.subscript_tok.line, target.subscript_tok.col);
-                        set_array_elem(target.name, idx, std::move(parsed_val), false, target.tok);
+                        set_array_elem(target.name, idx, std::move(parsed_val), target.tok);
                     }
                 } else {
-                    set_var(target.name, std::move(parsed_val), false, true, false, target.tok);
+                    set_var(target.name, std::move(parsed_val), false, true, target.tok);
                 }
                 items_read++;
-            } else {
-                char c;
-                if (!std::cin.get(c) || c != fmt[i]) return items_read;
             }
-        }
-
-        if (arg_idx != targets.size()) {
-            throw err_at(fmt_tok, "Format String Error: Unused extra arguments passed to scanf()");
         }
         return items_read;
     }
@@ -838,7 +699,6 @@ class Interpreter {
         consume("(");
 
         if (peek().kind == TokKind::ID && peek(1).kind == TokKind::IN) {
-            Token item_tok = peek();
             std::string item_name = consume();
             consume("in");
             Token col_tok = peek();
@@ -850,6 +710,10 @@ class Interpreter {
                 items = std::get<ArrayPtr>(collection)->elements;
             } else if (std::holds_alternative<MapPtr>(collection)) {
                 items = std::get<MapPtr>(collection)->key_order;
+            } else if (std::holds_alternative<StructPtr>(collection)) {
+                for (const auto& f : std::get<StructPtr>(collection)->field_order) {
+                    items.emplace_back(f);
+                }
             } else if (std::holds_alternative<std::string>(collection)) {
                 for (char ch : std::get<std::string>(collection)) items.emplace_back(ch);
             } else {
@@ -888,7 +752,6 @@ class Interpreter {
             loop_depth--;
             scopes.pop_back();
             pos = end_pos;
-            (void)item_tok;
             return;
         }
 
@@ -896,7 +759,7 @@ class Interpreter {
         loop_depth++;
         try {
             mutated_this_stmt.clear();
-            if (is_type_token(peek().kind)) exec_decl();
+            if (peek().kind == TokKind::LET) exec_let_decl();
             else if (peek().val != ";") eval_expr();
             consume(";");
 
@@ -955,11 +818,16 @@ class Interpreter {
         tick();
         mutated_this_stmt.clear();
         TokKind k = peek().kind;
-        if (is_type_token(k)) {
-            exec_decl(false);
-            consume(";");
-        } else if (k == TokKind::CHANGE) {
-            exec_change();
+
+        if (is_legacy_type_token(k) && !is_cast_call()) {
+            throw err("Syntax Error: Use 'let' to declare variables (e.g., 'let " + peek(1).val + " = ...;')", false);
+        }
+        if (k == TokKind::CHANGE) {
+            throw err("Syntax Error: 'change' is no longer needed; reassign 'let' variables directly with '='", false);
+        }
+
+        if (k == TokKind::LET) {
+            exec_let_decl(false);
             consume(";");
         } else if (k == TokKind::SWITCH) {
             exec_switch();
@@ -1134,20 +1002,60 @@ class Interpreter {
         throw err_at(op_tok, "Type Error: Invalid operator '" + op + "' for types " + type_name(l) + " and " + type_name(r));
     }
 
+    bool is_assign_op(const std::string& op) const {
+        return op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=";
+    }
+
     Value eval_expr() {
         if (peek().kind == TokKind::ID) {
             std::string op = peek(1).val;
-            if (op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=") {
+            if (is_assign_op(op)) {
                 Token name_tok = peek();
                 std::string name = consume();
                 Token op_tok = peek();
                 consume();
                 mark_mutated(name, name_tok);
-                Value rhs = (op == "=") ? parse_initializer_value(VarType::AUTO, name_tok) : eval_expr();
+                Value rhs = (op == "=") ? parse_initializer_value() : eval_expr();
                 Value res = (op == "=") ? rhs : apply_binary(get_var(name, name_tok), rhs, Token{TokKind::OP, op.substr(0, 1), op_tok.line, op_tok.col});
-                set_var(name, res, false, true, false, name_tok);
+                set_var(name, res, false, true, name_tok);
                 return get_var(name, name_tok);
             }
+
+            // Chained field assignment: obj.a.b = rhs or obj.field += rhs
+            if (peek(1).val == ".") {
+                size_t saved = pos;
+                Token root_tok = peek();
+                std::string root_name = consume();
+                std::vector<std::pair<std::string, Token>> chain;
+                while (peek().val == ".") {
+                    Token dot_tok = peek();
+                    consume(".");
+                    if (peek().kind != TokKind::ID) {
+                        throw err("Syntax Error: Expected field name after '.'", false);
+                    }
+                    chain.push_back({consume(), dot_tok});
+                }
+                if (is_assign_op(peek().val)) {
+                    Token op_tok = peek();
+                    std::string sub_op = consume();
+                    Value rhs = (sub_op == "=") ? parse_initializer_value() : eval_expr();
+                    Value target = get_var(root_name, root_tok);
+                    for (size_t i = 0; i + 1 < chain.size(); ++i) {
+                        target = get_struct_field(target, chain[i].first, chain[i].second);
+                    }
+                    const auto& last_field = chain.back();
+                    Value res = rhs;
+                    if (sub_op != "=") {
+                        Value cur_fval = get_struct_field(target, last_field.first, last_field.second);
+                        res = apply_binary(cur_fval, rhs, Token{TokKind::OP, sub_op.substr(0, 1), op_tok.line, op_tok.col});
+                    }
+                    set_struct_field(target, last_field.first, res, last_field.second);
+                    return res;
+                }
+                pos = saved;
+            }
+
+            // Index assignment: arr[i] = rhs or map[k] = rhs
             if (peek(1).val == "[") {
                 size_t saved = pos;
                 Token name_tok = peek();
@@ -1157,10 +1065,10 @@ class Interpreter {
                 Value key_val = eval_expr();
                 consume("]");
                 std::string sub_op = peek().val;
-                if (sub_op == "=" || sub_op == "+=" || sub_op == "-=" || sub_op == "*=" || sub_op == "/=") {
+                if (is_assign_op(sub_op)) {
                     Token op_tok = peek();
                     consume();
-                    Value rhs = (sub_op == "=") ? parse_initializer_value(VarType::AUTO, name_tok) : eval_expr();
+                    Value rhs = (sub_op == "=") ? parse_initializer_value() : eval_expr();
                     Value container = get_var(name, name_tok);
 
                     if (std::holds_alternative<ArrayPtr>(container)) {
@@ -1172,7 +1080,7 @@ class Interpreter {
                                                   (elems.empty() ? "none - array is empty" : std::to_string(elems.size() - 1)) + ")");
                         }
                         Value res = (sub_op == "=") ? rhs : apply_binary(elems[idx], rhs, Token{TokKind::OP, sub_op.substr(0, 1), op_tok.line, op_tok.col});
-                        set_array_elem(name, idx, res, false, name_tok);
+                        set_array_elem(name, idx, res, name_tok);
                         return std::get<ArrayPtr>(get_var(name, name_tok))->elements[idx];
                     } else if (std::holds_alternative<MapPtr>(container)) {
                         auto& m = std::get<MapPtr>(container);
@@ -1277,6 +1185,10 @@ class Interpreter {
                     std::string internal_key = make_map_key(left, in_tok.line, in_tok.col, disp_key);
                     const auto& m = std::get<MapPtr>(container);
                     left = (m->entries.find(internal_key) != m->entries.end()) ? 1 : 0;
+                } else if (std::holds_alternative<StructPtr>(container)) {
+                    const auto& st = *std::get<StructPtr>(container);
+                    std::string fname = to_str(left, 0, in_tok.line, in_tok.col);
+                    left = (st.fields.find(fname) != st.fields.end()) ? 1 : 0;
                 } else if (std::holds_alternative<ArrayPtr>(container)) {
                     const auto& elems = std::get<ArrayPtr>(container)->elements;
                     int found = 0;
@@ -1292,7 +1204,7 @@ class Interpreter {
                     std::string needle = to_str(left, 0, in_tok.line, in_tok.col);
                     left = (haystack.find(needle) != std::string::npos) ? 1 : 0;
                 } else {
-                    throw err_at(col_tok, "Type Error: 'in' requires a map, array, or string, got " + type_name(container));
+                    throw err_at(col_tok, "Type Error: 'in' requires a map, struct, array, or string, got " + type_name(container));
                 }
             } else {
                 Token op_tok = peek();
@@ -1334,13 +1246,6 @@ class Interpreter {
     }
 
     Value eval_unary() {
-        if (peek().val == "(" && is_type_token(peek(1).kind) && peek(2).val == ")") {
-            Token cast_tok = peek();
-            consume("(");
-            VarType target = parse_type();
-            consume(")");
-            return cast_value(eval_unary(), target, cast_tok.line, cast_tok.col);
-        }
         std::string v = peek().val;
         if (v == "-" || v == "!" || peek().kind == TokKind::NOT || v == "~" || v == "++" || v == "--") {
             Token op_tok = peek();
@@ -1351,7 +1256,7 @@ class Interpreter {
                 std::string name = consume();
                 mark_mutated(name, name_tok);
                 Value nv = apply_binary(get_var(name, name_tok), 1, Token{TokKind::OP, op == "++" ? "+" : "-", op_tok.line, op_tok.col});
-                set_var(name, nv, false, true, false, name_tok);
+                set_var(name, nv, false, true, name_tok);
                 return get_var(name, name_tok);
             }
             Value operand = eval_unary();
@@ -1363,7 +1268,62 @@ class Interpreter {
             if (std::holds_alternative<double>(operand)) return -std::get<double>(operand);
             return safe_sub(0, to_int(operand, op_tok.line, op_tok.col), op_tok.line, op_tok.col);
         }
-        return eval_primary();
+        return eval_postfix();
+    }
+
+    Value eval_postfix() {
+        Value val = eval_primary();
+        while (true) {
+            if (peek().val == "[") {
+                Token br_tok = peek();
+                consume("[");
+                Token key_tok = peek();
+                Value key_val = eval_expr();
+                consume("]");
+
+                if (std::holds_alternative<ArrayPtr>(val)) {
+                    int idx = to_int(key_val, key_tok.line, key_tok.col);
+                    const auto& elems = std::get<ArrayPtr>(val)->elements;
+                    if (idx < 0 || static_cast<size_t>(idx) >= elems.size()) {
+                        throw err_at(key_tok, "Undefined Behavior Blocked (Out-of-Bounds Read): Index " + std::to_string(idx) +
+                                              " is outside array (valid indices: 0.." +
+                                              (elems.empty() ? "none - array is empty" : std::to_string(elems.size() - 1)) + ")");
+                    }
+                    val = elems[idx];
+                } else if (std::holds_alternative<MapPtr>(val)) {
+                    std::string disp_key;
+                    std::string internal_key = make_map_key(key_val, key_tok.line, key_tok.col, disp_key);
+                    const auto& m = std::get<MapPtr>(val);
+                    auto it = m->entries.find(internal_key);
+                    if (it == m->entries.end()) {
+                        throw err_at(key_tok, "Missing-Key Safety Error: Key " + disp_key + " does not exist in map");
+                    }
+                    val = it->second;
+                } else if (std::holds_alternative<std::string>(val)) {
+                    int idx = to_int(key_val, key_tok.line, key_tok.col);
+                    const auto& s = std::get<std::string>(val);
+                    if (idx < 0 || static_cast<size_t>(idx) >= s.size()) {
+                        throw err_at(key_tok, "Undefined Behavior Blocked (Out-of-Bounds Read): Index " + std::to_string(idx) +
+                                              " is outside string (valid indices: 0.." +
+                                              (s.empty() ? "none - string is empty" : std::to_string(s.size() - 1)) + ")");
+                    }
+                    val = s[idx];
+                } else {
+                    throw err_at(br_tok, "Type Error: Cannot index into type " + type_name(val));
+                }
+            } else if (peek().val == ".") {
+                Token dot_tok = peek();
+                consume(".");
+                if (peek().kind != TokKind::ID) {
+                    throw err("Syntax Error: Expected field name after '.'", false);
+                }
+                std::string fname = consume();
+                val = get_struct_field(val, fname, dot_tok);
+            } else {
+                break;
+            }
+        }
+        return val;
     }
 
     Value eval_primary() {
@@ -1387,6 +1347,20 @@ class Interpreter {
         if (tok.kind == TokKind::FALSE_LIT) { consume(); return 0; }
         if (tok.val == "[") return parse_array_literal(tok);
         if (tok.val == "{") return parse_map_literal(tok);
+
+        // Conversion functions: int(x), float(x), char(x), string(x)
+        if (is_cast_call()) {
+            TokKind ck = tok.kind;
+            consume();
+            consume("(");
+            Token arg_tok = peek();
+            Value arg = eval_expr();
+            consume(")");
+            VarType target = (ck == TokKind::INT) ? VarType::INT :
+                             (ck == TokKind::FLOAT) ? VarType::FLOAT :
+                             (ck == TokKind::CHAR) ? VarType::CHAR : VarType::STRING;
+            return cast_value(arg, target, arg_tok.line, arg_tok.col);
+        }
 
         if (tok.kind == TokKind::SCANF) {
             return exec_scanf();
@@ -1428,26 +1402,32 @@ class Interpreter {
             consume(")");
             if (std::holds_alternative<ArrayPtr>(target)) return static_cast<int>(std::get<ArrayPtr>(target)->elements.size());
             if (std::holds_alternative<MapPtr>(target))   return static_cast<int>(std::get<MapPtr>(target)->entries.size());
+            if (std::holds_alternative<StructPtr>(target)) return static_cast<int>(std::get<StructPtr>(target)->field_order.size());
             if (std::holds_alternative<std::string>(target)) return static_cast<int>(std::get<std::string>(target).size());
-            throw err_at(arg_tok, "Type Error: len() expects an array, map, or string, got " + type_name(target));
+            throw err_at(arg_tok, "Type Error: len() expects an array, map, struct, or string, got " + type_name(target));
         }
         if (tok.kind == TokKind::HAS) {
             consume("has");
             consume("(");
             Token map_tok = peek();
             Value target = eval_expr();
-            if (!std::holds_alternative<MapPtr>(target)) {
-                throw err_at(map_tok, "Type Error: has() expects a map as first argument, got " + type_name(target));
-            }
             consume(",");
             Token key_tok = peek();
             Value key = eval_expr();
             consume(")");
 
-            std::string disp_key;
-            std::string internal_key = make_map_key(key, key_tok.line, key_tok.col, disp_key);
-            const auto& m = std::get<MapPtr>(target);
-            return (m->entries.find(internal_key) != m->entries.end()) ? 1 : 0;
+            if (std::holds_alternative<MapPtr>(target)) {
+                std::string disp_key;
+                std::string internal_key = make_map_key(key, key_tok.line, key_tok.col, disp_key);
+                const auto& m = std::get<MapPtr>(target);
+                return (m->entries.find(internal_key) != m->entries.end()) ? 1 : 0;
+            }
+            if (std::holds_alternative<StructPtr>(target)) {
+                const auto& st = *std::get<StructPtr>(target);
+                std::string fname = to_str(key, 0, key_tok.line, key_tok.col);
+                return (st.fields.find(fname) != st.fields.end()) ? 1 : 0;
+            }
+            throw err_at(map_tok, "Type Error: has() expects a map or struct as first argument, got " + type_name(target));
         }
         if (tok.kind == TokKind::DEL) {
             consume("del");
@@ -1486,63 +1466,34 @@ class Interpreter {
             Token map_tok = peek();
             Value target = eval_expr();
             consume(")");
-            if (!std::holds_alternative<MapPtr>(target)) {
-                throw err_at(map_tok, "Type Error: keys() expects a map, got " + type_name(target));
+            if (std::holds_alternative<MapPtr>(target)) {
+                auto arr = std::make_shared<CArray>();
+                arr->elements = std::get<MapPtr>(target)->key_order;
+                return arr;
             }
-            auto arr = std::make_shared<CArray>();
-            arr->elements = std::get<MapPtr>(target)->key_order;
-            return arr;
+            if (std::holds_alternative<StructPtr>(target)) {
+                auto arr = std::make_shared<CArray>();
+                for (const auto& f : std::get<StructPtr>(target)->field_order) {
+                    arr->elements.emplace_back(f);
+                }
+                return arr;
+            }
+            throw err_at(map_tok, "Type Error: keys() expects a map or struct, got " + type_name(target));
         }
 
         if (tok.kind == TokKind::ID) {
             std::string name = consume();
-            if (peek().val == "(") return call_function(name, true, tok);
-            if (peek().val == "[") {
-                consume("[");
-                Token key_tok = peek();
-                Value key_val = eval_expr();
-                consume("]");
-                Value v = get_var(name, tok);
-
-                if (std::holds_alternative<ArrayPtr>(v)) {
-                    int idx = to_int(key_val, key_tok.line, key_tok.col);
-                    const auto& elems = std::get<ArrayPtr>(v)->elements;
-                    if (idx < 0 || static_cast<size_t>(idx) >= elems.size()) {
-                        throw err_at(key_tok, "Undefined Behavior Blocked (Out-of-Bounds Read): Index " + std::to_string(idx) +
-                                              " is outside array '" + name + "' (valid indices: 0.." +
-                                              (elems.empty() ? "none - array is empty" : std::to_string(elems.size() - 1)) + ")");
-                    }
-                    return elems[idx];
-                }
-                if (std::holds_alternative<MapPtr>(v)) {
-                    std::string disp_key;
-                    std::string internal_key = make_map_key(key_val, key_tok.line, key_tok.col, disp_key);
-                    const auto& m = std::get<MapPtr>(v);
-                    auto it = m->entries.find(internal_key);
-                    if (it == m->entries.end()) {
-                        throw err_at(key_tok, "Missing-Key Safety Error: Key " + disp_key + " does not exist in map '" + name + "'");
-                    }
-                    return it->second;
-                }
-                if (std::holds_alternative<std::string>(v)) {
-                    int idx = to_int(key_val, key_tok.line, key_tok.col);
-                    const auto& s = std::get<std::string>(v);
-                    if (idx < 0 || static_cast<size_t>(idx) >= s.size()) {
-                        throw err_at(key_tok, "Undefined Behavior Blocked (Out-of-Bounds Read): Index " + std::to_string(idx) +
-                                              " is outside string '" + name + "' (valid indices: 0.." +
-                                              (s.empty() ? "none - string is empty" : std::to_string(s.size() - 1)) + ")");
-                    }
-                    return s[idx];
-                }
-                throw err_at(tok, "Type Error: Cannot index into type " + type_name(v));
+            if (peek().val == "{" && structs.count(name)) {
+                return instantiate_struct(name, tok);
             }
+            if (peek().val == "(") return call_function(name, true, tok);
             if (peek().val == "++" || peek().val == "--") {
                 Token op_tok = peek();
                 std::string op = consume();
                 mark_mutated(name, tok);
                 Value cur = get_var(name, tok);
                 Value nv = apply_binary(cur, 1, Token{TokKind::OP, op == "++" ? "+" : "-", op_tok.line, op_tok.col});
-                set_var(name, nv, false, true, false, tok);
+                set_var(name, nv, false, true, tok);
                 return cur;
             }
             return get_var(name, tok);
@@ -1557,49 +1508,73 @@ class Interpreter {
         throw err("Syntax Error: Unexpected token " + got, false);
     }
 
+    void parse_struct_def() {
+        Token st_tok = peek();
+        consume("struct");
+        if (peek().kind != TokKind::ID) {
+            throw err("Syntax Error: Expected struct name after 'struct'", false);
+        }
+        std::string name = consume();
+        if (structs.count(name)) {
+            throw err_at(st_tok, "Syntax Error: Duplicate struct definition '" + name + "'", false);
+        }
+        consume("{");
+        StructDef def{name, {}};
+        while (peek().val != "}" && peek().kind != TokKind::END) {
+            if (peek().kind == TokKind::LET) consume("let");
+            if (peek().kind != TokKind::ID) {
+                throw err("Syntax Error: Expected field name in struct '" + name + "'", false);
+            }
+            std::string fname = consume();
+            bool has_def = false;
+            size_t def_pos = 0;
+            if (peek().val == "=") {
+                consume("=");
+                has_def = true;
+                def_pos = pos;
+                int brace = 0, paren = 0, brack = 0;
+                while (peek().kind != TokKind::END) {
+                    if (brace == 0 && paren == 0 && brack == 0 && peek().val == ";") break;
+                    std::string t = consume();
+                    if (t == "{") brace++;
+                    else if (t == "}") brace--;
+                    else if (t == "(") paren++;
+                    else if (t == ")") paren--;
+                    else if (t == "[") brack++;
+                    else if (t == "]") brack--;
+                }
+            }
+            consume(";");
+            def.fields.push_back({fname, has_def, def_pos});
+        }
+        consume("}");
+        if (peek().val == ";") consume(";");
+        structs[name] = std::move(def);
+    }
+
     void parse_function_def() {
         Token ret_tok = peek();
-        VarType t = VarType::AUTO;
-        if (peek().kind == TokKind::FN) {
-            consume("fn");
-        } else {
-            t = parse_type();
-        }
-
+        consume("fn");
         Token fn_tok = peek();
         if (fn_tok.kind != TokKind::ID) {
             throw err("Syntax Error: Expected function name, got '" + fn_tok.val + "'", false);
         }
         std::string name = consume();
         consume("(");
-        std::vector<std::pair<VarType, std::string>> params;
+        std::vector<std::string> params;
         if (peek().val != ")") {
-            if (peek().kind == TokKind::VOID && peek(1).val == ")") {
-                consume("void");
-            } else {
-                while (true) {
-                    VarType pt = VarType::AUTO;
-                    if (is_type_token(peek().kind)) {
-                        pt = parse_type();
-                        if (pt == VarType::VOID) throw err("Type Error: Parameter cannot have type 'void'", false);
-                    }
-                    if (peek().kind != TokKind::ID) throw err("Syntax Error: Expected parameter name", false);
-                    std::string pname = consume();
-                    if (peek().val == "[") { consume("["); consume("]"); }
-                    params.push_back({pt, pname});
-                    if (peek().val == ",") consume(",");
-                    else break;
-                }
+            while (true) {
+                if (peek().kind == TokKind::LET) consume("let");
+                if (peek().kind != TokKind::ID) throw err("Syntax Error: Expected parameter name", false);
+                params.push_back(consume());
+                if (peek().val == ",") consume(",");
+                else break;
             }
         }
         consume(")");
-        if (peek().val == "->") {
-            consume("->");
-            t = parse_type();
-        }
         size_t body_pos = pos;
         skip_block();
-        functions[name] = {t, params, body_pos, ret_tok.line, ret_tok.col};
+        functions[name] = {params, body_pos, ret_tok.line, ret_tok.col};
     }
 
 public:
@@ -1609,17 +1584,16 @@ public:
 
     void parse_program() {
         while (peek().kind != TokKind::END) {
+            if (peek().kind == TokKind::STRUCT) {
+                parse_struct_def();
+                continue;
+            }
             if (peek().kind == TokKind::FN) {
                 parse_function_def();
                 continue;
             }
-            if ((is_type_token(peek().kind) || peek().kind == TokKind::VOID) &&
-                peek(1).kind == TokKind::ID && peek(2).val == "(") {
-                parse_function_def();
-                continue;
-            }
-            if (is_type_token(peek().kind)) {
-                exec_decl(true);
+            if (peek().kind == TokKind::LET) {
+                exec_let_decl(true);
                 consume(";");
                 continue;
             }
@@ -1651,13 +1625,12 @@ public:
             throw err_at(call_tok, "Security Sandbox Error: Maximum call stack depth (" + std::to_string(MAX_CALL_DEPTH) + ") exceeded", false);
         }
 
-        std::vector<std::pair<Value, Token>> args;
+        std::vector<Value> args;
         if (parse_args) {
             consume("(");
             if (peek().val != ")") {
                 while (true) {
-                    Token arg_tok = peek();
-                    args.push_back({eval_expr(), arg_tok});
+                    args.push_back(eval_expr());
                     if (peek().val == ",") consume(",");
                     else break;
                 }
@@ -1680,29 +1653,16 @@ public:
 
         std::unordered_map<std::string, VarSlot> local_scope;
         for (size_t i = 0; i < fn.params.size(); ++i) {
-            if (fn.params[i].first == VarType::AUTO ||
-                std::holds_alternative<ArrayPtr>(args[i].first) ||
-                std::holds_alternative<MapPtr>(args[i].first)) {
-                local_scope[fn.params[i].second] = VarSlot{args[i].first, true};
-            } else {
-                local_scope[fn.params[i].second] = VarSlot{
-                    cast_value(args[i].first, fn.params[i].first, args[i].second.line, args[i].second.col),
-                    true
-                };
-            }
+            local_scope[fn.params[i]] = VarSlot{std::move(args[i]), true};
         }
         scopes.push_back(std::move(local_scope));
         pos = fn.body_pos;
 
         Value ret_val = 0;
-        bool returned_explicitly = false;
         try {
             exec_block();
         } catch (const ReturnSignal& r) {
-            returned_explicitly = true;
-            if (fn.ret_type == VarType::VOID) ret_val = Value(0);
-            else if (fn.ret_type == VarType::AUTO) ret_val = r.value;
-            else ret_val = cast_value(r.value, fn.ret_type, fn.decl_line, fn.decl_col);
+            ret_val = r.value;
         } catch (...) {
             scopes.pop_back();
             pos = saved_pos;
@@ -1716,11 +1676,6 @@ public:
         loop_depth = saved_loop_depth;
         switch_depth = saved_switch_depth;
         call_depth--;
-
-        if (!returned_explicitly && fn.ret_type != VarType::VOID && fn.ret_type != VarType::AUTO && name != "main") {
-            throw CError(fn.decl_line, fn.decl_col,
-                         "Undefined Behavior Blocked: Non-void function '" + name + "' reached closing '}' without a 'return' statement");
-        }
         return ret_val;
     }
 };
