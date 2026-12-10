@@ -1,4 +1,4 @@
-# C$ (C-Dollar)
+# C$ (C-Cash)
 
 **C$** is a lightweight, memory-safe, zero-undefined-behavior (Zero-UB) interpreted programming language written in C++17. It combines familiar C-style syntax with modern conveniences like type inference, built-in hash maps, dynamic arrays, clean printing, and strict runtime safety guards.
 
@@ -26,7 +26,7 @@
 
 | File | Description |
 | :--- | :--- |
-| `cdollar.hpp` | Core value types (`Value`, `CArray`, `CMap`), tokens, sandbox constants, and diagnostics interface. |
+| `c-cash.hpp` | Core value types (`Value`, `CArray`, `CMap`), tokens, sandbox constants, and diagnostics interface. |
 | `lexer.cpp` | Tokenizer, diagnostic formatter, type conversion helpers, and checked math routines. |
 | `interpreter.cpp` | Parser, expression evaluator, control flow, functions, and runtime safety enforcement. |
 | `main.cpp` | CLI entry point, source file loader, and built-in example runner. |
