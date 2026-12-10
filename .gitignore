@@ -1,4 +1,8 @@
-c$
+cat << 'EOF' > .gitignore
 *.o
-*.out
-.DS_Store
+build/
+c$
+.parity_*
+.interp_out.txt
+.comp_out.txt
+EOF
