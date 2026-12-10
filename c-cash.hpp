@@ -89,5 +89,9 @@ struct Token {
 
 std::vector<Token> tokenize(const std::string& src);
 
-// --- INTERPRETER ENTRYPOINT ---
+// --- INTERPRETER & NATIVE COMPILER ENTRYPOINTS ---
 int execute_cdollar(const std::string& code);
+bool compile_cdollar_to_binary(const std::string& code,
+                               const std::string& output_path,
+                               const std::string& runtime_dir = ".",
+                               bool emit_cpp_only = false);
