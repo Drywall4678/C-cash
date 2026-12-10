@@ -1,42 +1,28 @@
-# C$ (C-Cash)
+# C$ (`c-cash`)
 
-**C$** is a lightweight, memory-safe, zero-undefined-behavior (Zero-UB) interpreted programming language written in C++17. It combines familiar C-style syntax with modern conveniences like type inference, built-in hash maps, dynamic arrays, clean printing, and strict runtime safety guards.
-
----
-
-## ✨ Key Features
-
-- **Zero Undefined Behavior (Zero-UB) Guarantees:**
-  - **Checked Integer & Bitwise Arithmetic:** Blocks signed integer overflow, division/modulo by zero, negative bit-shifts, and shift overflows before they happen.
-  - **Bounds-Checked Arrays & Strings:** Prevents out-of-bounds reads/writes and buffer overflows/underflows.
-  - **Uninitialized Variable Protection:** Blocks reading variables before a value is assigned.
-  - **Safe Hash Maps:** Missing-key lookups throw descriptive errors instead of silently inserting default values.
-  - **Format String Hardening:** Blocks format-string injection and dangerous specifiers (`%n`, `%p`) in `printf` and `scanf`.
-  - **Resource Sandboxing:** Enforces limits on execution steps, recursion call depth, container sizes, and string lengths to prevent infinite loops and memory exhaustion.
-- **Clean, Readable Modern Syntax:**
-  - Type inference via `let` / `auto` alongside static C types (`int`, `float`, `char`, `string`, `map`, `void`) and explicit `change` for type switching.
-  - Built-in dynamic arrays (`push`, `pop`, `len`) and insertion-ordered hash maps (`has`, `del`, `keys`, `len`).
-  - Python/Go-style `for (item in collection)` loops and English boolean operators (`and`, `or`, `not`, `in`).
-  - Variadic `print(...)` and `println(...)` alongside classic `printf(...)`.
-  - Structured `try / catch` error handling with line-and-column caret diagnostics.
+**C$** is a fast, memory-safe, C-style programming language with **Zero-UB (Zero Undefined Behavior)** guarantees. It ships with both an instant Zero-UB interpreter and a **native C++17 transpiler/compiler** (`./'c$' build`) that compiles `.cdol` programs into standalone native executables.
 
 ---
 
-## 📁 Project Structure
+## Key Features
 
-| File | Description |
-| :--- | :--- |
-| `c-cash.hpp` | Core value types (`Value`, `CArray`, `CMap`), tokens, sandbox constants, and diagnostics interface. |
-| `lexer.cpp` | Tokenizer, diagnostic formatter, type conversion helpers, and checked math routines. |
-| `interpreter.cpp` | Parser, expression evaluator, control flow, functions, and runtime safety enforcement. |
-| `main.cpp` | CLI entry point, source file loader, and built-in example runner. |
+* **Dual Execution Modes (v1.1.0):**
+  * **Interpreter Mode (`./'c$' script.cdol`):** Instant execution with full line/column diagnostics.
+  * **Native Compiler Mode (`./'c$' build script.cdol -o app`):** Transpiles C$ into hardened C++17 backed by `runtime.hpp` and compiles native machine code via `g++`.
+* **Zero-UB Runtime Guarantees:**
+  * Checked signed integer arithmetic (`+`, `-`, `*`, `/`, `%`, `<<`, `>>`) that traps overflow, division by zero, and out-of-range shifts instead of triggering undefined behavior.
+  * Bounds-checked arrays and strings, missing-key traps on maps, and uninitialized-variable read protection.
+  * Built-in `try` / `catch` runtime exception handling with line-number reporting.
+* **Clean, Familiar Syntax:**
+  * Dynamic (`let`) or typed (`int`, `float`, `char`, `string`, `map`) declarations with explicit `change` reassignment.
+  * First-class arrays (`push`, `pop`, `len`), insertion-ordered maps (`has`, `del`, `keys`, `in`), `for (x in col)` loops, `switch` / `case`, and format-validated `printf` / `scanf`.
 
 ---
 
-## 🚀 Build & Run
+## Building C$
 
-### Prerequisites
-- A C++17 compatible compiler (`g++` or `clang++`)
+Requires a C++17 compiler (`g++` or `clang++`).
 
-### Compile
-g++ -std=c++17 -O2 main.cpp lexer.cpp interpreter.cpp -o 'c$'
+git clone https://github.com/Drywall4678/C-cash.git
+cd C-cash
+g++ -std=c++17 -O2 main.cpp lexer.cpp interpreter.cpp compiler.cpp -o 'c$'
