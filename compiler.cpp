@@ -79,7 +79,8 @@ public:
         full << "#include \"runtime.hpp\"\n\n"
              << "using namespace ccash;\n\n"
              << top_funcs.str() << "\n"
-             << "int main() {\n"
+             << "int main(int argc, char* argv[]) {\n"
+             << "    init_cli_args(argc, argv);\n"
              << "    try {\n"
              << main_body.str()
              << "    } catch (const RuntimeError& e) {\n"
@@ -103,7 +104,7 @@ private:
 
         std::vector<StructFieldDef> fields;
         while (!check_punct("}") && !check(TokKind::END)) {
-            match(TokKind::LET); // optional `let` prefix on struct fields
+            match(TokKind::LET);
             std::string fname = consume(TokKind::ID, "Expected field name").val;
             std::string def_expr = "Value{}";
             if (match_op("=")) {
@@ -126,7 +127,7 @@ private:
         std::vector<std::string> params;
         if (!check_punct(")")) {
             do {
-                match(TokKind::LET); // optional `let` on parameters
+                match(TokKind::LET);
                 params.push_back(consume(TokKind::ID, "Expected parameter name").val);
             } while (match_punct(","));
         }
@@ -161,14 +162,12 @@ private:
         int ln = cur().line, col = cur().col;
         if (match_punct(";")) return;
 
-        // Helpful error if old C-style type keyword is used to declare a variable
         if ((check(TokKind::INT) || check(TokKind::FLOAT) ||
              check(TokKind::CHAR) || check(TokKind::STRING_TYPE) ||
              check(TokKind::MAP_TYPE)) && peek().kind == TokKind::ID) {
             throw CError(ln, col, "Use 'let' to declare variables (e.g. 'let " + peek().val + " = ...;')", false);
         }
 
-        // Single unified variable declaration: let x = ...; or let x;
         if (match(TokKind::LET)) {
             std::string name = consume(TokKind::ID, "Expected variable name after 'let'").val;
             if (match_op("=")) {
@@ -474,7 +473,7 @@ private:
     std::string compile_shift() {
         int ln = cur().line;
         std::string lhs = compile_add();
-        while (check_op("<<") || check_op(">>")) {
+        while (check_op("<<" ) || check_op(">>")) {
             std::string op = tokens[pos++].val;
             std::string rhs = compile_add();
             lhs = std::string(op == "<<" ? "shl" : "shr") + "(" + std::to_string(ln) + ", " + lhs + ", " + rhs + ")";
@@ -561,7 +560,6 @@ private:
         if (match(TokKind::TRUE_LIT))  return "Value(1)";
         if (match(TokKind::FALSE_LIT)) return "Value(0)";
 
-        // Type conversion functions: int(x), float(x), char(x), string(x)
         if ((check(TokKind::INT) || check(TokKind::FLOAT) ||
              check(TokKind::CHAR) || check(TokKind::STRING_TYPE)) &&
             peek().kind == TokKind::PUNCT && peek().val == "(") {
@@ -574,7 +572,30 @@ private:
             return fn + "(" + std::to_string(ln) + ", " + args[0] + ")";
         }
 
-        // Built-in keyword functions
+        if (match(TokKind::ARGS)) {
+            auto args = parse_arg_list();
+            if (!args.empty()) throw CError(ln, col, "args() takes no arguments", false);
+            return "get_args(" + std::to_string(ln) + ")";
+        }
+
+        if (match(TokKind::READ_FILE)) {
+            auto args = parse_arg_list();
+            if (args.size() != 1) throw CError(ln, col, "read_file() expects 1 path argument", false);
+            return "c_read_file(" + std::to_string(ln) + ", " + args[0] + ")";
+        }
+
+        if (match(TokKind::WRITE_FILE)) {
+            auto args = parse_arg_list();
+            if (args.size() != 2) throw CError(ln, col, "write_file() expects 2 arguments (path, text)", false);
+            return "c_write_file(" + std::to_string(ln) + ", " + args[0] + ", " + args[1] + ")";
+        }
+
+        if (match(TokKind::EXEC)) {
+            auto args = parse_arg_list();
+            if (args.size() != 1) throw CError(ln, col, "exec() expects 1 command string argument", false);
+            return "c_exec(" + std::to_string(ln) + ", " + args[0] + ")";
+        }
+
         if (check(TokKind::PRINT) || check(TokKind::PRINTLN) ||
             check(TokKind::PUSH)  || check(TokKind::POP) ||
             check(TokKind::LEN)   || check(TokKind::HAS) ||
@@ -610,7 +631,6 @@ private:
             return "c_scanf(" + std::to_string(ln) + ", " + args[0] + ")";
         }
 
-        // Array literal
         if (match_punct("[")) {
             std::string elems;
             if (!check_punct("]")) {
@@ -623,7 +643,6 @@ private:
             return "make_array(" + std::to_string(ln) + ", {" + elems + "})";
         }
 
-        // Map literal
         if (match_punct("{")) {
             std::string pairs;
             if (!check_punct("}")) {
@@ -639,18 +658,15 @@ private:
             return "make_map(" + std::to_string(ln) + ", {" + pairs + "})";
         }
 
-        // Parenthesized expression
         if (match_punct("(")) {
             std::string inner = compile_expr();
             consume_punct(")", "Expected ')'");
             return "(" + inner + ")";
         }
 
-        // Identifier, Struct Literal, or Function Call
         if (check(TokKind::ID)) {
             std::string name = tokens[pos++].val;
 
-            // Struct instantiation: StructName { field: val, ... }
             if (check_punct("{") && struct_defs.count(name)) {
                 consume_punct("{", "");
                 std::string init_list;
@@ -715,8 +731,15 @@ bool compile_cdollar_to_binary(const std::string& code,
         return true;
     }
 
+    std::string final_out = output_path;
+#ifdef _WIN32
+    if (final_out.size() < 4 || final_out.substr(final_out.size() - 4) != ".exe") {
+        final_out += ".exe";
+    }
+#endif
+
     std::string cmd = "g++ -std=c++17 -O2 -I\"" + runtime_dir + "\" \"" +
-                      cpp_path + "\" -o \"" + output_path + "\"";
+                      cpp_path + "\" -o \"" + final_out + "\"";
     int status = std::system(cmd.c_str());
     std::filesystem::remove(cpp_path);
 
@@ -724,6 +747,10 @@ bool compile_cdollar_to_binary(const std::string& code,
         std::cerr << "C$ Error: Native C++ compilation failed.\n";
         return false;
     }
-    std::cout << "Compiled native binary -> ./" << output_path << "\n";
+#ifdef _WIN32
+    std::cout << "Compiled native binary -> " << final_out << "\n";
+#else
+    std::cout << "Compiled native binary -> ./" << final_out << "\n";
+#endif
     return true;
 }

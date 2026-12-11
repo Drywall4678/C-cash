@@ -9,10 +9,15 @@
 
 // --- SECURITY & SAFETY SANDBOX LIMITS ---
 constexpr size_t MAX_SOURCE_BYTES  = 1024 * 1024;      // 1 MB max source file
+constexpr size_t MAX_FILE_BYTES    = 1024 * 1024;      // 1 MB max read_file / write_file payload
 constexpr size_t MAX_ARRAY_LEN     = 65536;            // Max 65,536 elements per array
 constexpr size_t MAX_MAP_LEN       = 65536;            // Max 65,536 key-value pairs per map
 constexpr size_t MAX_STRING_LEN    = 1024 * 1024;      // Max 1 MB per string
 constexpr size_t MAX_SCANF_INPUT   = 4096;             // Max 4 KB per scanf() token read
+constexpr size_t MAX_CLI_ARGS      = 256;              // Max 256 CLI arguments in args()
+constexpr size_t MAX_CLI_ARG_LEN   = 4096;             // Max 4 KB per CLI argument
+constexpr size_t MAX_EXEC_CMD_LEN  = 512;              // Max 512 chars per exec() command
+constexpr size_t MAX_EXEC_OUTPUT   = 65536;            // Max 64 KB captured stdout from exec()
 constexpr size_t MAX_CALL_DEPTH    = 256;              // Prevents stack-exhaustion recursion
 constexpr size_t MAX_EXEC_STEPS    = 1000000;          // Prevents infinite-loop CPU DoS
 
@@ -90,6 +95,7 @@ enum class TokKind {
     AND, OR, NOT,
     TRUE_LIT, FALSE_LIT,
     PUSH, POP, LEN, HAS, DEL, KEYS,
+    READ_FILE, WRITE_FILE, ARGS, EXEC,
     ID, INT_LIT, FLOAT_LIT, CHAR_LIT, STR_LIT, OP, PUNCT, END
 };
 
@@ -103,7 +109,7 @@ struct Token {
 std::vector<Token> tokenize(const std::string& src);
 
 // --- INTERPRETER & NATIVE COMPILER ENTRYPOINTS ---
-int execute_cdollar(const std::string& code);
+int execute_cdollar(const std::string& code, const std::vector<std::string>& cli_args = {});
 bool compile_cdollar_to_binary(const std::string& code,
                                const std::string& output_path,
                                const std::string& runtime_dir = ".",

@@ -1,9 +1,19 @@
 #include "c-cash.hpp"
 #include <iostream>
+#include <fstream>
 #include <unordered_set>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
+#ifdef _WIN32
+  #define CCASH_POPEN  _popen
+  #define CCASH_PCLOSE _pclose
+#else
+  #include <sys/wait.h>
+  #define CCASH_POPEN  popen
+  #define CCASH_PCLOSE pclose
+#endif
 
 struct ReturnSignal   { Value value; };
 struct BreakSignal    { Token tok; };
@@ -29,6 +39,7 @@ struct StructDef {
 
 class Interpreter {
     std::vector<Token> tokens;
+    std::vector<std::string> cli_args;
     size_t pos = 0;
     size_t exec_steps = 0;
     size_t call_depth = 0;
@@ -87,6 +98,28 @@ class Interpreter {
         return (k == TokKind::INT || k == TokKind::FLOAT ||
                 k == TokKind::CHAR || k == TokKind::STRING_TYPE) &&
                peek(1).val == "(";
+    }
+
+    void validate_sandbox_path(const std::string& path, const Token& tok) const {
+        if (path.empty()) {
+            throw err_at(tok, "File Safety Error: Path cannot be empty");
+        }
+        if (path.find('\0') != std::string::npos) {
+            throw err_at(tok, "Security Error: Null-byte injection blocked in file path");
+        }
+        if (path[0] == '/' || path[0] == '\\' || (path.size() >= 2 && path[1] == ':')) {
+            throw err_at(tok, "Security Error: Absolute paths are blocked by file sandbox ('" + path + "')");
+        }
+        size_t start = 0;
+        while (start <= path.size()) {
+            size_t slash = path.find_first_of("/\\", start);
+            std::string seg = (slash == std::string::npos) ? path.substr(start) : path.substr(start, slash - start);
+            if (seg == "..") {
+                throw err_at(tok, "Security Error: Path traversal ('..') blocked by file sandbox ('" + path + "')");
+            }
+            if (slash == std::string::npos) break;
+            start = slash + 1;
+        }
     }
 
     Value get_var(const std::string& name, const Token& ref_tok) {
@@ -592,7 +625,6 @@ class Interpreter {
         }
         std::string fmt = consume();
 
-        // Functional form: let x = scanf("%d");
         if (peek().val == ")") {
             consume(")");
             std::cin >> std::ws;
@@ -612,7 +644,6 @@ class Interpreter {
             throw err_at(fmt_tok, "Format String Error: Unsupported scanf() format '" + fmt + "'");
         }
 
-        // C-style form: scanf("%d", &x)
         struct ScanTarget {
             std::string name;
             Token tok;
@@ -1021,7 +1052,6 @@ class Interpreter {
                 return get_var(name, name_tok);
             }
 
-            // Chained field assignment: obj.a.b = rhs or obj.field += rhs
             if (peek(1).val == ".") {
                 size_t saved = pos;
                 Token root_tok = peek();
@@ -1055,7 +1085,6 @@ class Interpreter {
                 pos = saved;
             }
 
-            // Index assignment: arr[i] = rhs or map[k] = rhs
             if (peek(1).val == "[") {
                 size_t saved = pos;
                 Token name_tok = peek();
@@ -1348,7 +1377,6 @@ class Interpreter {
         if (tok.val == "[") return parse_array_literal(tok);
         if (tok.val == "{") return parse_map_literal(tok);
 
-        // Conversion functions: int(x), float(x), char(x), string(x)
         if (is_cast_call()) {
             TokKind ck = tok.kind;
             consume();
@@ -1360,6 +1388,132 @@ class Interpreter {
                              (ck == TokKind::FLOAT) ? VarType::FLOAT :
                              (ck == TokKind::CHAR) ? VarType::CHAR : VarType::STRING;
             return cast_value(arg, target, arg_tok.line, arg_tok.col);
+        }
+
+        if (tok.kind == TokKind::ARGS) {
+            consume("args");
+            consume("(");
+            consume(")");
+            auto arr = std::make_shared<CArray>();
+            for (const auto& s : cli_args) arr->elements.emplace_back(s);
+            return arr;
+        }
+
+        if (tok.kind == TokKind::READ_FILE) {
+            consume("read_file");
+            consume("(");
+            Token path_tok = peek();
+            Value path_val = eval_expr();
+            consume(")");
+            if (!std::holds_alternative<std::string>(path_val)) {
+                throw err_at(path_tok, "Type Error: read_file() expects a string path, got " + type_name(path_val));
+            }
+            const std::string& path = std::get<std::string>(path_val);
+            validate_sandbox_path(path, path_tok);
+
+            std::ifstream in(path, std::ios::binary);
+            if (!in) {
+                throw err_at(path_tok, "File I/O Error: Could not open '" + path + "' for reading");
+            }
+            in.seekg(0, std::ios::end);
+            std::streamsize sz = in.tellg();
+            if (sz < 0 || static_cast<size_t>(sz) > MAX_FILE_BYTES) {
+                throw err_at(path_tok, "Sandbox Limit Error: File '" + path + "' exceeds 1 MB read limit");
+            }
+            in.seekg(0, std::ios::beg);
+            std::string content(static_cast<size_t>(sz), '\0');
+            if (sz > 0 && !in.read(&content[0], sz)) {
+                throw err_at(path_tok, "File I/O Error: Failed reading from '" + path + "'");
+            }
+            return content;
+        }
+
+        if (tok.kind == TokKind::WRITE_FILE) {
+            consume("write_file");
+            consume("(");
+            Token path_tok = peek();
+            Value path_val = eval_expr();
+            consume(",");
+            Token text_tok = peek();
+            Value text_val = eval_expr();
+            consume(")");
+
+            if (!std::holds_alternative<std::string>(path_val)) {
+                throw err_at(path_tok, "Type Error: write_file() expects a string path, got " + type_name(path_val));
+            }
+            const std::string& path = std::get<std::string>(path_val);
+            validate_sandbox_path(path, path_tok);
+
+            std::string payload = to_str(text_val, 0, text_tok.line, text_tok.col);
+            if (payload.size() > MAX_FILE_BYTES) {
+                throw err_at(text_tok, "Sandbox Limit Error: write_file() payload exceeds 1 MB write limit");
+            }
+
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                throw err_at(path_tok, "File I/O Error: Could not open '" + path + "' for writing");
+            }
+            out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+            if (!out) {
+                throw err_at(path_tok, "File I/O Error: Failed writing to '" + path + "'");
+            }
+            return static_cast<int>(payload.size());
+        }
+
+        if (tok.kind == TokKind::EXEC) {
+            consume("exec");
+            consume("(");
+            Token cmd_tok = peek();
+            Value cmd_val = eval_expr();
+            consume(")");
+
+            if (!std::holds_alternative<std::string>(cmd_val)) {
+                throw err_at(cmd_tok, "Type Error: exec() expects a string command, got " + type_name(cmd_val));
+            }
+            const std::string& cmd = std::get<std::string>(cmd_val);
+            if (cmd.empty()) {
+                throw err_at(cmd_tok, "Exec Safety Error: Command cannot be empty");
+            }
+            if (cmd.size() > MAX_EXEC_CMD_LEN) {
+                throw err_at(cmd_tok, "Sandbox Limit Error: exec() command exceeds 512 characters");
+            }
+            if (cmd.find('\0') != std::string::npos) {
+                throw err_at(cmd_tok, "Security Error: Null-byte injection blocked in exec()");
+            }
+            for (size_t i = 0; i < cmd.size(); ++i) {
+                char c = cmd[i];
+                if (c == ';' || c == '&' || c == '|' || c == '`' || c == '>' || c == '<' || c == '\n' || c == '\r' ||
+                    (c == '$' && i + 1 < cmd.size() && cmd[i + 1] == '(')) {
+                    throw err_at(cmd_tok, "Security Error: Shell chaining/redirection metacharacter blocked in exec()");
+                }
+            }
+
+            FILE* pipe = CCASH_POPEN(cmd.c_str(), "r");
+            if (!pipe) {
+                throw err_at(cmd_tok, "Exec Error: Failed to spawn command '" + cmd + "'");
+            }
+
+            std::string output;
+            char buf[1024];
+            while (size_t n = std::fread(buf, 1, sizeof(buf), pipe)) {
+                if (output.size() + n > MAX_EXEC_OUTPUT) {
+                    CCASH_PCLOSE(pipe);
+                    throw err_at(cmd_tok, "Sandbox Limit Error: exec() output exceeded 64 KB cap");
+                }
+                output.append(buf, n);
+            }
+            int status = CCASH_PCLOSE(pipe);
+#ifdef _WIN32
+            int exit_code = status;
+#else
+            int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : status;
+#endif
+
+            auto m = std::make_shared<CMap>();
+            m->key_order = {std::string("code"), std::string("out")};
+            m->entries["string:code"] = exit_code;
+            m->entries["string:out"] = std::move(output);
+            return m;
         }
 
         if (tok.kind == TokKind::SCANF) {
@@ -1578,7 +1732,8 @@ class Interpreter {
     }
 
 public:
-    Interpreter(std::vector<Token> toks) : tokens(std::move(toks)) {
+    Interpreter(std::vector<Token> toks, std::vector<std::string> args = {})
+        : tokens(std::move(toks)), cli_args(std::move(args)) {
         scopes.emplace_back();
     }
 
@@ -1680,9 +1835,9 @@ public:
     }
 };
 
-int execute_cdollar(const std::string& code) {
+int execute_cdollar(const std::string& code, const std::vector<std::string>& cli_args) {
     auto tokens = tokenize(code);
-    Interpreter interp(std::move(tokens));
+    Interpreter interp(std::move(tokens), cli_args);
     interp.parse_program();
     return interp.run();
 }

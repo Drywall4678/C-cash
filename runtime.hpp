@@ -1,5 +1,6 @@
 #pragma once
 #include <iostream>
+#include <fstream>
 #include <vector>
 #include <string>
 #include <variant>
@@ -11,12 +12,26 @@
 #include <cstdio>
 #include <sstream>
 
+#ifdef _WIN32
+  #define CCASH_POPEN  _popen
+  #define CCASH_PCLOSE _pclose
+#else
+  #include <sys/wait.h>
+  #define CCASH_POPEN  popen
+  #define CCASH_PCLOSE pclose
+#endif
+
 namespace ccash {
 
 // Sandbox limits (Zero-UB resource protection)
-constexpr size_t MAX_STEPS       = 50'000'000;
-constexpr size_t MAX_CONTAINER   = 1'000'000;
-constexpr size_t MAX_STRING_LEN  = 10'000'000;
+constexpr size_t MAX_STEPS        = 50'000'000;
+constexpr size_t MAX_CONTAINER    = 1'000'000;
+constexpr size_t MAX_STRING_LEN   = 10'000'000;
+constexpr size_t MAX_FILE_BYTES   = 1024 * 1024;   // 1 MB
+constexpr size_t MAX_CLI_ARGS     = 256;
+constexpr size_t MAX_CLI_ARG_LEN  = 4096;
+constexpr size_t MAX_EXEC_CMD_LEN = 512;
+constexpr size_t MAX_EXEC_OUTPUT  = 65536;         // 64 KB
 
 struct RuntimeError : public std::runtime_error {
     int line;
@@ -146,6 +161,31 @@ struct Value {
         return "";
     }
 };
+
+// CLI argument storage for compiled binaries
+inline std::vector<std::string>& cli_args_store() {
+    static std::vector<std::string> stored;
+    return stored;
+}
+
+inline void init_cli_args(int argc, char* argv[]) {
+    auto& out = cli_args_store();
+    out.clear();
+    for (int i = 1; i < argc && out.size() < MAX_CLI_ARGS; ++i) {
+        std::string s(argv[i]);
+        if (s.size() > MAX_CLI_ARG_LEN) s.resize(MAX_CLI_ARG_LEN);
+        out.push_back(std::move(s));
+    }
+}
+
+inline Value get_args(int ln) {
+    (void)ln;
+    auto arr = std::make_shared<CArray>();
+    for (const auto& s : cli_args_store()) {
+        arr->emplace_back(s);
+    }
+    return arr;
+}
 
 // Execution step guard
 inline void tick(int ln) {
@@ -379,6 +419,130 @@ inline Value field_set(int ln, Value& obj, const std::string& field, const Value
     }
     it->second = val;
     return val;
+}
+
+// Sandboxed File & Process Helpers
+inline void validate_sandbox_path(int ln, const std::string& path) {
+    if (path.empty()) {
+        throw RuntimeError(ln, "File Safety Error: Path cannot be empty");
+    }
+    if (path.find('\0') != std::string::npos) {
+        throw RuntimeError(ln, "Security Error: Null-byte injection blocked in file path");
+    }
+    if (path[0] == '/' || path[0] == '\\' || (path.size() >= 2 && path[1] == ':')) {
+        throw RuntimeError(ln, "Security Error: Absolute paths are blocked by file sandbox ('" + path + "')");
+    }
+    size_t start = 0;
+    while (start <= path.size()) {
+        size_t slash = path.find_first_of("/\\", start);
+        std::string seg = (slash == std::string::npos) ? path.substr(start) : path.substr(start, slash - start);
+        if (seg == "..") {
+            throw RuntimeError(ln, "Security Error: Path traversal ('..') blocked by file sandbox ('" + path + "')");
+        }
+        if (slash == std::string::npos) break;
+        start = slash + 1;
+    }
+}
+
+inline Value c_read_file(int ln, const Value& path_val) {
+    path_val.require_init(ln);
+    if (!path_val.is_str()) {
+        throw RuntimeError(ln, "Type Error: read_file() expects a string path");
+    }
+    const std::string& path = std::get<std::string>(path_val.v);
+    validate_sandbox_path(ln, path);
+
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        throw RuntimeError(ln, "File I/O Error: Could not open '" + path + "' for reading");
+    }
+    in.seekg(0, std::ios::end);
+    std::streamsize sz = in.tellg();
+    if (sz < 0 || static_cast<size_t>(sz) > MAX_FILE_BYTES) {
+        throw RuntimeError(ln, "Sandbox Limit Error: File '" + path + "' exceeds 1 MB read limit");
+    }
+    in.seekg(0, std::ios::beg);
+    std::string content(static_cast<size_t>(sz), '\0');
+    if (sz > 0 && !in.read(&content[0], sz)) {
+        throw RuntimeError(ln, "File I/O Error: Failed reading from '" + path + "'");
+    }
+    return content;
+}
+
+inline Value c_write_file(int ln, const Value& path_val, const Value& text_val) {
+    path_val.require_init(ln);
+    text_val.require_init(ln);
+    if (!path_val.is_str()) {
+        throw RuntimeError(ln, "Type Error: write_file() expects a string path");
+    }
+    const std::string& path = std::get<std::string>(path_val.v);
+    validate_sandbox_path(ln, path);
+
+    std::string payload = text_val.to_string(ln, false);
+    if (payload.size() > MAX_FILE_BYTES) {
+        throw RuntimeError(ln, "Sandbox Limit Error: write_file() payload exceeds 1 MB write limit");
+    }
+
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        throw RuntimeError(ln, "File I/O Error: Could not open '" + path + "' for writing");
+    }
+    out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    if (!out) {
+        throw RuntimeError(ln, "File I/O Error: Failed writing to '" + path + "'");
+    }
+    return static_cast<int64_t>(payload.size());
+}
+
+inline Value c_exec(int ln, const Value& cmd_val) {
+    cmd_val.require_init(ln);
+    if (!cmd_val.is_str()) {
+        throw RuntimeError(ln, "Type Error: exec() expects a string command");
+    }
+    const std::string& cmd = std::get<std::string>(cmd_val.v);
+    if (cmd.empty()) {
+        throw RuntimeError(ln, "Exec Safety Error: Command cannot be empty");
+    }
+    if (cmd.size() > MAX_EXEC_CMD_LEN) {
+        throw RuntimeError(ln, "Sandbox Limit Error: exec() command exceeds 512 characters");
+    }
+    if (cmd.find('\0') != std::string::npos) {
+        throw RuntimeError(ln, "Security Error: Null-byte injection blocked in exec()");
+    }
+    for (size_t i = 0; i < cmd.size(); ++i) {
+        char c = cmd[i];
+        if (c == ';' || c == '&' || c == '|' || c == '`' || c == '>' || c == '<' || c == '\n' || c == '\r' ||
+            (c == '$' && i + 1 < cmd.size() && cmd[i + 1] == '(')) {
+            throw RuntimeError(ln, "Security Error: Shell chaining/redirection metacharacter blocked in exec()");
+        }
+    }
+
+    FILE* pipe = CCASH_POPEN(cmd.c_str(), "r");
+    if (!pipe) {
+        throw RuntimeError(ln, "Exec Error: Failed to spawn command '" + cmd + "'");
+    }
+
+    std::string output;
+    char buf[1024];
+    while (size_t n = std::fread(buf, 1, sizeof(buf), pipe)) {
+        if (output.size() + n > MAX_EXEC_OUTPUT) {
+            CCASH_PCLOSE(pipe);
+            throw RuntimeError(ln, "Sandbox Limit Error: exec() output exceeded 64 KB cap");
+        }
+        output.append(buf, n);
+    }
+    int status = CCASH_PCLOSE(pipe);
+#ifdef _WIN32
+    int exit_code = status;
+#else
+    int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : status;
+#endif
+
+    auto m = std::make_shared<CMap>();
+    m->order = {"code", "out"};
+    m->data["code"] = static_cast<int64_t>(exit_code);
+    m->data["out"] = std::move(output);
+    return m;
 }
 
 // Built-in Helpers

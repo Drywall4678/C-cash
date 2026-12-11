@@ -273,26 +273,28 @@ std::vector<Token> tokenize(const std::string& src) {
     };
 
     static const std::unordered_map<std::string, TokKind> keywords = {
-        {"int", TokKind::INT},           {"float", TokKind::FLOAT},
-        {"char", TokKind::CHAR},         {"string", TokKind::STRING_TYPE},
-        {"map", TokKind::MAP_TYPE},      {"void", TokKind::VOID},
-        {"let", TokKind::LET},           {"auto", TokKind::LET},
-        {"fn", TokKind::FN},             {"func", TokKind::FN},
-        {"struct", TokKind::STRUCT},     {"change", TokKind::CHANGE},
-        {"if", TokKind::IF},             {"else", TokKind::ELSE},
-        {"while", TokKind::WHILE},       {"for", TokKind::FOR},
-        {"in", TokKind::IN},             {"return", TokKind::RETURN},
-        {"printf", TokKind::PRINTF},     {"print", TokKind::PRINT},
-        {"println", TokKind::PRINTLN},   {"scanf", TokKind::SCANF},
-        {"switch", TokKind::SWITCH},     {"case", TokKind::CASE},
-        {"default", TokKind::DEFAULT},   {"break", TokKind::BREAK},
-        {"continue", TokKind::CONTINUE}, {"try", TokKind::TRY},
-        {"catch", TokKind::CATCH},       {"and", TokKind::AND},
-        {"or", TokKind::OR},             {"not", TokKind::NOT},
-        {"true", TokKind::TRUE_LIT},     {"false", TokKind::FALSE_LIT},
-        {"push", TokKind::PUSH},         {"pop", TokKind::POP},
-        {"len", TokKind::LEN},           {"has", TokKind::HAS},
-        {"del", TokKind::DEL},           {"keys", TokKind::KEYS}
+        {"int", TokKind::INT},             {"float", TokKind::FLOAT},
+        {"char", TokKind::CHAR},           {"string", TokKind::STRING_TYPE},
+        {"map", TokKind::MAP_TYPE},        {"void", TokKind::VOID},
+        {"let", TokKind::LET},             {"auto", TokKind::LET},
+        {"fn", TokKind::FN},               {"func", TokKind::FN},
+        {"struct", TokKind::STRUCT},       {"change", TokKind::CHANGE},
+        {"if", TokKind::IF},               {"else", TokKind::ELSE},
+        {"while", TokKind::WHILE},         {"for", TokKind::FOR},
+        {"in", TokKind::IN},               {"return", TokKind::RETURN},
+        {"printf", TokKind::PRINTF},       {"print", TokKind::PRINT},
+        {"println", TokKind::PRINTLN},     {"scanf", TokKind::SCANF},
+        {"switch", TokKind::SWITCH},       {"case", TokKind::CASE},
+        {"default", TokKind::DEFAULT},     {"break", TokKind::BREAK},
+        {"continue", TokKind::CONTINUE},   {"try", TokKind::TRY},
+        {"catch", TokKind::CATCH},         {"and", TokKind::AND},
+        {"or", TokKind::OR},               {"not", TokKind::NOT},
+        {"true", TokKind::TRUE_LIT},       {"false", TokKind::FALSE_LIT},
+        {"push", TokKind::PUSH},           {"pop", TokKind::POP},
+        {"len", TokKind::LEN},             {"has", TokKind::HAS},
+        {"del", TokKind::DEL},             {"keys", TokKind::KEYS},
+        {"read_file", TokKind::READ_FILE}, {"write_file", TokKind::WRITE_FILE},
+        {"args", TokKind::ARGS},           {"exec", TokKind::EXEC}
     };
 
     while (i < n) {

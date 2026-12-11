@@ -29,7 +29,7 @@ bool read_source_file(const std::string& path, std::string& out_code) {
 void print_usage(const char* prog) {
     std::cout << "Usage:\n"
               << "  " << prog << "                          Run built-in C$ demo\n"
-              << "  " << prog << " <file.cdol>              Run script in Zero-UB interpreter\n"
+              << "  " << prog << " <file.cdol> [args...]    Run script in Zero-UB interpreter\n"
               << "  " << prog << " build <file.cdol> [-o out] [--emit-cpp]\n"
               << "                                  Compile script to a native binary\n";
 }
@@ -74,7 +74,6 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        // Resolve directory containing runtime.hpp (current directory or binary directory)
         std::string runtime_dir = ".";
         if (!std::filesystem::exists("runtime.hpp")) {
             std::filesystem::path exe_dir = std::filesystem::path(argv[0]).parent_path();
@@ -95,13 +94,18 @@ int main(int argc, char* argv[]) {
     }
 
     // Interpreter Mode
+    std::vector<std::string> script_args;
     if (argc > 1) {
         if (!read_source_file(argv[1], code)) {
             return 1;
         }
+        for (int i = 2; i < argc && script_args.size() < MAX_CLI_ARGS; ++i) {
+            std::string s(argv[i]);
+            if (s.size() > MAX_CLI_ARG_LEN) s.resize(MAX_CLI_ARG_LEN);
+            script_args.push_back(std::move(s));
+        }
     } else {
         code = R"CDOL(
-            // Clean, readable C$ syntax — no headers or format specifiers needed!
             fn greet_top_scorer(scores) {
                 for (name in scores) {
                     if (scores[name] >= 90 and name != "Bob") {
@@ -122,7 +126,7 @@ int main(int argc, char* argv[]) {
     }
 
     try {
-        return execute_cdollar(code);
+        return execute_cdollar(code, script_args);
     } catch (const CError& e) {
         std::cerr << format_diagnostic(code, e.line, e.col, e.what());
         return 1;
