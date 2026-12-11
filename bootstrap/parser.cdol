@@ -1,0 +1,86 @@
+// ============================================================================
+// C$ Self-Hosted Compiler — Parser Helpers & C++17 Escaping
+// ============================================================================
+
+// --- PARSER HELPERS ---
+fn peek() {
+    return TOKENS[POS];
+}
+
+fn check(k, v) {
+    let t = peek();
+    if (t.kind != k) { return false; }
+    if (v != "" && t.val != v) { return false; }
+    return true;
+}
+
+fn advance() {
+    let t = TOKENS[POS];
+    if (t.kind != "END") { POS += 1; }
+    return t;
+}
+
+fn match_tok(k, v) {
+    if (check(k, v)) {
+        advance();
+        return true;
+    }
+    return false;
+}
+
+fn expect(k, v, msg) {
+    if (check(k, v)) {
+        return advance();
+    }
+    let t = peek();
+    fail_at(t.file, t.line, t.col, msg + " (got '" + t.val + "')");
+    return t;
+}
+
+fn safe_ident(name) {
+    let reserved = {
+        "main": 1, "add": 1, "sub": 1, "mul": 1, "div": 1, "mod": 1,
+        "eq": 1, "neq": 1, "lt": 1, "le": 1, "gt": 1, "ge": 1,
+        "push": 1, "pop": 1, "len": 1, "has": 1, "del": 1, "keys": 1,
+        "print": 1, "println": 1, "tick": 1, "Value": 1, "init": 1,
+        "class": 1, "struct": 1, "int": 1, "double": 1, "char": 1,
+        "bool": 1, "void": 1, "auto": 1, "namespace": 1, "using": 1,
+        "std": 1, "ccash": 1, "shl": 1, "shr": 1, "bit_and": 1,
+        "bit_or": 1, "bit_xor": 1, "bit_not": 1, "iterate": 1
+    };
+    if (has(reserved, name)) {
+        return "fn_" + name;
+    }
+    return "v_" + name;
+}
+
+fn escape_cpp_str(s) {
+    let out = "";
+    let i = 0;
+    let n = len(s);
+    while (i < n) {
+        let c = s[i];
+        if (c == '\\') { out += "\\\\"; }
+        else if (c == '"') { out += "\\\""; }
+        else if (c == '\n') { out += "\\n"; }
+        else if (c == '\r') { out += "\\r"; }
+        else if (c == '\t') { out += "\\t"; }
+        else if (c == '\0') { out += "\\0"; }
+        else { out += string(c); }
+        i += 1;
+    }
+    return out;
+}
+
+fn escape_cpp_char(s) {
+    if (len(s) == 0) { return "\\0"; }
+    let c = s[0];
+    if (c == '\\') { return "\\\\"; }
+    if (c == '\'') { return "\\'"; }
+    if (c == '\n') { return "\\n"; }
+    if (c == '\r') { return "\\r"; }
+    if (c == '\t') { return "\\t"; }
+    if (c == '\0') { return "\\0"; }
+    return string(c);
+}
+

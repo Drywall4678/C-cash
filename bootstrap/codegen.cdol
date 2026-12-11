@@ -1,0 +1,616 @@
+// ============================================================================
+// C$ Self-Hosted Compiler — Expressions, Statements & Declarations Codegen
+// ============================================================================
+
+// --- EXPRESSION COMPILER ---
+fn parse_arg_list() {
+    expect("PUNCT", "(", "Expected '('");
+    let arg_list = [];
+    if (!check("PUNCT", ")")) {
+        while (true) {
+            push(arg_list, compile_expr());
+            if (!match_tok("PUNCT", ",")) { break; }
+        }
+    }
+    expect("PUNCT", ")", "Expected ')'");
+    return arg_list;
+}
+
+fn join_args(arg_list) {
+    let out = "";
+    let i = 0;
+    while (i < len(arg_list)) {
+        if (i > 0) { out += ", "; }
+        out += arg_list[i];
+        i += 1;
+    }
+    return out;
+}
+
+fn compile_primary() {
+    let t = peek();
+    let ln = string(t.line);
+
+    if (match_tok("INT", "")) {
+        return "Value(int64_t(" + t.val + "LL))";
+    }
+    if (match_tok("FLOAT", "")) {
+        return "Value(double(" + t.val + "))";
+    }
+    if (match_tok("CHAR", "")) {
+        return "Value('" + escape_cpp_char(t.val) + "')";
+    }
+    if (match_tok("STR", "")) {
+        return "Value(std::string(\"" + escape_cpp_str(t.val) + "\"))";
+    }
+    if (match_tok("KW", "true")) {
+        return "Value(int64_t(1))";
+    }
+    if (match_tok("KW", "false")) {
+        return "Value(int64_t(0))";
+    }
+    if (match_tok("PUNCT", "(")) {
+        let inner = compile_expr();
+        expect("PUNCT", ")", "Expected ')'");
+        return "(" + inner + ")";
+    }
+    if (match_tok("PUNCT", "[")) {
+        let items = [];
+        if (!check("PUNCT", "]")) {
+            while (true) {
+                push(items, compile_expr());
+                if (!match_tok("PUNCT", ",")) { break; }
+            }
+        }
+        expect("PUNCT", "]", "Expected ']'");
+        return "make_array(" + ln + ", {" + join_args(items) + "})";
+    }
+    if (match_tok("PUNCT", "{")) {
+        let pairs = [];
+        if (!check("PUNCT", "}")) {
+            while (true) {
+                let k = compile_expr();
+                expect("PUNCT", ":", "Expected ':' in map literal");
+                let v = compile_expr();
+                push(pairs, "{" + k + ", " + v + "}");
+                if (!match_tok("PUNCT", ",")) { break; }
+            }
+        }
+        expect("PUNCT", "}", "Expected '}'");
+        return "make_map(" + ln + ", {" + join_args(pairs) + "})";
+    }
+
+    // Built-in functions
+    if (match_tok("KW", "push")) {
+        let a = parse_arg_list();
+        return "push(" + ln + ", " + a[0] + ", " + a[1] + ")";
+    }
+    if (match_tok("KW", "pop")) {
+        let a = parse_arg_list();
+        return "pop(" + ln + ", " + a[0] + ")";
+    }
+    if (match_tok("KW", "len")) {
+        let a = parse_arg_list();
+        return "len(" + ln + ", " + a[0] + ")";
+    }
+    if (match_tok("KW", "has")) {
+        let a = parse_arg_list();
+        return "has(" + ln + ", " + a[0] + ", " + a[1] + ")";
+    }
+    if (match_tok("KW", "del")) {
+        let a = parse_arg_list();
+        return "del(" + ln + ", " + a[0] + ", " + a[1] + ")";
+    }
+    if (match_tok("KW", "keys")) {
+        let a = parse_arg_list();
+        return "keys(" + ln + ", " + a[0] + ")";
+    }
+    if (match_tok("KW", "read_file")) {
+        let a = parse_arg_list();
+        return "c_read_file(" + ln + ", " + a[0] + ")";
+    }
+    if (match_tok("KW", "write_file")) {
+        let a = parse_arg_list();
+        return "c_write_file(" + ln + ", " + a[0] + ", " + a[1] + ")";
+    }
+    if (match_tok("KW", "remove_file")) {
+        let a = parse_arg_list();
+        return "c_remove_file(" + ln + ", " + a[0] + ")";
+    }
+    if (match_tok("KW", "args")) {
+        parse_arg_list();
+        return "get_args(" + ln + ")";
+    }
+    if (match_tok("KW", "exec")) {
+        let a = parse_arg_list();
+        return "c_exec(" + ln + ", " + a[0] + ")";
+    }
+    if (match_tok("KW", "scanf")) {
+        let a = parse_arg_list();
+        return "c_scanf(" + ln + ", " + a[0] + ")";
+    }
+    if (match_tok("KW", "int")) {
+        let a = parse_arg_list();
+        return "cast_int(" + ln + ", " + a[0] + ")";
+    }
+    if (match_tok("KW", "float")) {
+        let a = parse_arg_list();
+        return "cast_float(" + ln + ", " + a[0] + ")";
+    }
+    if (match_tok("KW", "char")) {
+        let a = parse_arg_list();
+        return "cast_char(" + ln + ", " + a[0] + ")";
+    }
+    if (match_tok("KW", "string")) {
+        let a = parse_arg_list();
+        return "cast_string(" + ln + ", " + a[0] + ")";
+    }
+
+    if (check("ID", "")) {
+        let id = advance();
+        // Struct literal: TypeName { field: expr, ... }
+        if (check("PUNCT", "{")) {
+            advance();
+            let inits = [];
+            if (!check("PUNCT", "}")) {
+                while (true) {
+                    let fname = expect("ID", "", "Expected field name in struct literal").val;
+                    expect("PUNCT", ":", "Expected ':' after field name");
+                    let fval = compile_expr();
+                    push(inits, "{\"" + fname + "\", " + fval + "}");
+                    if (!match_tok("PUNCT", ",")) { break; }
+                }
+            }
+            expect("PUNCT", "}", "Expected '}' after struct literal");
+            return "make_struct(" + ln + ", \"" + id.val + "\", {" + join_args(STRUCT_FIELDS[id.val]) + "}, {" + join_args(inits) + "})";
+        }
+        // Function call
+        if (check("PUNCT", "(")) {
+            let a = parse_arg_list();
+            return safe_ident(id.val) + "(" + join_args(a) + ")";
+        }
+        return safe_ident(id.val);
+    }
+
+    fail(t.line, "Unexpected token in expression: '" + t.val + "'");
+    advance();
+    return "Value(int64_t(0))";
+}
+
+fn compile_postfix() {
+    let expr = compile_primary();
+    while (true) {
+        let t = peek();
+        let ln = string(t.line);
+        if (match_tok("PUNCT", "[")) {
+            let idx = compile_expr();
+            expect("PUNCT", "]", "Expected ']'");
+            expr = "index_get(" + ln + ", " + expr + ", " + idx + ")";
+        } else if (match_tok("PUNCT", ".")) {
+            let fname = expect("ID", "", "Expected field name after '.'").val;
+            expr = "field_get(" + ln + ", " + expr + ", \"" + fname + "\")";
+        } else {
+            break;
+        }
+    }
+    return expr;
+}
+
+fn compile_unary() {
+    let t = peek();
+    let ln = string(t.line);
+    if (match_tok("OP", "-")) {
+        return "sub(" + ln + ", Value(int64_t(0)), " + compile_unary() + ")";
+    }
+    if (match_tok("OP", "+")) {
+        return compile_unary();
+    }
+    if (match_tok("OP", "!")) {
+        return "Value(int64_t(!(" + compile_unary() + ").as_bool(" + ln + ") ? 1 : 0))";
+    }
+    if (match_tok("OP", "~")) {
+        return "bit_not(" + ln + ", " + compile_unary() + ")";
+    }
+    return compile_postfix();
+}
+
+fn compile_mul() {
+    let lhs = compile_unary();
+    while (check("OP", "*") || check("OP", "/") || check("OP", "%")) {
+        let op = advance();
+        let ln = string(op.line);
+        let rhs = compile_unary();
+        if (op.val == "*") { lhs = "mul(" + ln + ", " + lhs + ", " + rhs + ")"; }
+        else if (op.val == "/") { lhs = "div(" + ln + ", " + lhs + ", " + rhs + ")"; }
+        else { lhs = "mod(" + ln + ", " + lhs + ", " + rhs + ")"; }
+    }
+    return lhs;
+}
+
+fn compile_add() {
+    let lhs = compile_mul();
+    while (check("OP", "+") || check("OP", "-")) {
+        let op = advance();
+        let ln = string(op.line);
+        let rhs = compile_mul();
+        if (op.val == "+") { lhs = "add(" + ln + ", " + lhs + ", " + rhs + ")"; }
+        else { lhs = "sub(" + ln + ", " + lhs + ", " + rhs + ")"; }
+    }
+    return lhs;
+}
+
+fn compile_shift() {
+    let lhs = compile_add();
+    while (check("OP", "<<") || check("OP", ">>")) {
+        let op = advance();
+        let ln = string(op.line);
+        let rhs = compile_add();
+        if (op.val == "<<") { lhs = "shl(" + ln + ", " + lhs + ", " + rhs + ")"; }
+        else { lhs = "shr(" + ln + ", " + lhs + ", " + rhs + ")"; }
+    }
+    return lhs;
+}
+
+fn compile_rel() {
+    let lhs = compile_shift();
+    while (check("OP", "<") || check("OP", "<=") || check("OP", ">") || check("OP", ">=")) {
+        let op = advance();
+        let ln = string(op.line);
+        let rhs = compile_shift();
+        if (op.val == "<") { lhs = "lt(" + ln + ", " + lhs + ", " + rhs + ")"; }
+        else if (op.val == "<=") { lhs = "le(" + ln + ", " + lhs + ", " + rhs + ")"; }
+        else if (op.val == ">") { lhs = "gt(" + ln + ", " + lhs + ", " + rhs + ")"; }
+        else { lhs = "ge(" + ln + ", " + lhs + ", " + rhs + ")"; }
+    }
+    return lhs;
+}
+
+fn compile_eq() {
+    let lhs = compile_rel();
+    while (check("OP", "==") || check("OP", "!=")) {
+        let op = advance();
+        let ln = string(op.line);
+        let rhs = compile_rel();
+        if (op.val == "==") { lhs = "eq(" + ln + ", " + lhs + ", " + rhs + ")"; }
+        else { lhs = "neq(" + ln + ", " + lhs + ", " + rhs + ")"; }
+    }
+    return lhs;
+}
+
+fn compile_bit_and() {
+    let lhs = compile_eq();
+    while (check("OP", "&")) {
+        let op = advance();
+        lhs = "bit_and(" + string(op.line) + ", " + lhs + ", " + compile_eq() + ")";
+    }
+    return lhs;
+}
+
+fn compile_bit_xor() {
+    let lhs = compile_bit_and();
+    while (check("OP", "^")) {
+        let op = advance();
+        lhs = "bit_xor(" + string(op.line) + ", " + lhs + ", " + compile_bit_and() + ")";
+    }
+    return lhs;
+}
+
+fn compile_bit_or() {
+    let lhs = compile_bit_xor();
+    while (check("OP", "|")) {
+        let op = advance();
+        lhs = "bit_or(" + string(op.line) + ", " + lhs + ", " + compile_bit_xor() + ")";
+    }
+    return lhs;
+}
+
+fn compile_and() {
+    let lhs = compile_bit_or();
+    while (check("OP", "&&")) {
+        let op = advance();
+        let ln = string(op.line);
+        let rhs = compile_bit_or();
+        lhs = "Value(int64_t(((" + lhs + ").as_bool(" + ln + ") && (" + rhs + ").as_bool(" + ln + ")) ? 1 : 0))";
+    }
+    return lhs;
+}
+
+fn compile_or() {
+    let lhs = compile_and();
+    while (check("OP", "||")) {
+        let op = advance();
+        let ln = string(op.line);
+        let rhs = compile_and();
+        lhs = "Value(int64_t(((" + lhs + ").as_bool(" + ln + ") || (" + rhs + ").as_bool(" + ln + ")) ? 1 : 0))";
+    }
+    return lhs;
+}
+
+fn compile_ternary() {
+    let cond = compile_or();
+    if (check("OP", "?") || (peek().kind == "PUNCT" && peek().val == "?")) {
+        let op = advance();
+        let ln = string(op.line);
+        let t_expr = compile_expr();
+        expect("PUNCT", ":", "Expected ':' in ternary expression");
+        let f_expr = compile_ternary();
+        return "((" + cond + ").as_bool(" + ln + ") ? (" + t_expr + ") : (" + f_expr + "))";
+    }
+    return cond;
+}
+
+fn compile_expr() {
+    return compile_ternary();
+}
+
+// --- STATEMENT COMPILER ---
+fn compile_block(indent) {
+    let out = "";
+    expect("PUNCT", "{", "Expected '{'");
+    while (!check("PUNCT", "}") && !check("END", "")) {
+        out += compile_stmt(indent);
+    }
+    expect("PUNCT", "}", "Expected '}'");
+    return out;
+}
+
+fn compile_stmt(indent) {
+    let t = peek();
+    let ln = string(t.line);
+    let out = indent + "tick(" + ln + ");\n";
+
+    if (match_tok("PUNCT", ";")) {
+        return out;
+    }
+    if (check("PUNCT", "{")) {
+        return out + indent + "{\n" + compile_block(indent + "    ") + indent + "}\n";
+    }
+
+    // Variable declaration: let x = ...;
+    if (match_tok("KW", "let")) {
+        while (true) {
+            let vname = expect("ID", "", "Expected variable name after 'let'").val;
+            if (match_tok("OP", "=")) {
+                let rhs = compile_expr();
+                out += indent + "Value " + safe_ident(vname) + " = " + rhs + ";\n";
+            } else {
+                out += indent + "Value " + safe_ident(vname) + ";\n";
+            }
+            if (!match_tok("PUNCT", ",")) { break; }
+        }
+        expect("PUNCT", ";", "Expected ';' after let declaration");
+        return out;
+    }
+
+    if (match_tok("KW", "if")) {
+        expect("PUNCT", "(", "Expected '(' after 'if'");
+        let cond = compile_expr();
+        expect("PUNCT", ")", "Expected ')' after if condition");
+        out += indent + "if ((" + cond + ").as_bool(" + ln + ")) {\n";
+        out += compile_block(indent + "    ");
+        out += indent + "}";
+        while (match_tok("KW", "else")) {
+            if (match_tok("KW", "if")) {
+                let eln = string(peek().line);
+                expect("PUNCT", "(", "Expected '(' after 'else if'");
+                let econd = compile_expr();
+                expect("PUNCT", ")", "Expected ')' after else-if condition");
+                out += " else if ((" + econd + ").as_bool(" + eln + ")) {\n";
+                out += compile_block(indent + "    ");
+                out += indent + "}";
+            } else {
+                out += " else {\n";
+                out += compile_block(indent + "    ");
+                out += indent + "}";
+                break;
+            }
+        }
+        out += "\n";
+        return out;
+    }
+
+    if (match_tok("KW", "while")) {
+        expect("PUNCT", "(", "Expected '(' after 'while'");
+        let cond = compile_expr();
+        expect("PUNCT", ")", "Expected ')' after while condition");
+        out += indent + "while ((" + cond + ").as_bool(" + ln + ")) {\n";
+        out += compile_block(indent + "    ");
+        out += indent + "}\n";
+        return out;
+    }
+
+    if (match_tok("KW", "for")) {
+        expect("PUNCT", "(", "Expected '(' after 'for'");
+        let var_tok = expect("ID", "", "Expected loop variable in 'for'");
+        expect("KW", "in", "Expected 'in' in for-each loop");
+        let iterable = compile_expr();
+        expect("PUNCT", ")", "Expected ')' after for-each header");
+        out += indent + "for (Value " + safe_ident(var_tok.val) + " : iterate(" + ln + ", " + iterable + ")) {\n";
+        out += compile_block(indent + "    ");
+        out += indent + "}\n";
+        return out;
+    }
+
+    if (match_tok("KW", "return")) {
+        if (match_tok("PUNCT", ";")) {
+            out += indent + "return Value();\n";
+        } else {
+            let rv = compile_expr();
+            expect("PUNCT", ";", "Expected ';' after return value");
+            out += indent + "return " + rv + ";\n";
+        }
+        return out;
+    }
+
+    if (match_tok("KW", "break")) {
+        expect("PUNCT", ";", "Expected ';' after 'break'");
+        return out + indent + "break;\n";
+    }
+    if (match_tok("KW", "continue")) {
+        expect("PUNCT", ";", "Expected ';' after 'continue'");
+        return out + indent + "continue;\n";
+    }
+
+    if (match_tok("KW", "print")) {
+        let a = parse_arg_list();
+        expect("PUNCT", ";", "Expected ';' after print()");
+        if (len(a) == 0) { return out; }
+        return out + indent + "print(" + ln + ", " + join_args(a) + ");\n";
+    }
+    if (match_tok("KW", "println")) {
+        let a = parse_arg_list();
+        expect("PUNCT", ";", "Expected ';' after println()");
+        if (len(a) == 0) {
+            return out + indent + "std::cout << '\\n';\n";
+        }
+        return out + indent + "println(" + ln + ", " + join_args(a) + ");\n";
+    }
+    if (match_tok("KW", "printf")) {
+        let a = parse_arg_list();
+        expect("PUNCT", ";", "Expected ';' after printf()");
+        let rest = [];
+        let i = 1;
+        while (i < len(a)) { push(rest, a[i]); i += 1; }
+        return out + indent + "c_printf(" + ln + ", " + a[0] + ", {" + join_args(rest) + "});\n";
+    }
+
+    if (match_tok("KW", "try")) {
+        out += indent + "try {\n";
+        out += compile_block(indent + "    ");
+        out += indent + "} catch (const RuntimeError& ccash_err) {\n";
+        expect("KW", "catch", "Expected 'catch' after 'try' block");
+        expect("PUNCT", "(", "Expected '(' after 'catch'");
+        let err_id = expect("ID", "", "Expected catch variable name").val;
+        expect("PUNCT", ")", "Expected ')' after catch variable");
+        out += indent + "    Value " + safe_ident(err_id) + " = Value(std::string(ccash_err.what()));\n";
+        out += compile_block(indent + "    ");
+        out += indent + "}\n";
+        return out;
+    }
+
+    // Assignment or expression statement
+    if (check("ID", "")) {
+        let id = advance();
+        let target_var = safe_ident(id.val);
+
+        // Indexed assignment: arr[i] = val; or arr[i] += val;
+        if (check("PUNCT", "[")) {
+            let chain = [];
+            while (match_tok("PUNCT", "[")) {
+                push(chain, compile_expr());
+                expect("PUNCT", "]", "Expected ']'");
+            }
+            if (check("OP", "=") || check("OP", "+=") || check("OP", "-=")) {
+                let op = advance().val;
+                let rhs = compile_expr();
+                expect("PUNCT", ";", "Expected ';' after assignment");
+                let container = target_var;
+                let k = 0;
+                while (k + 1 < len(chain)) {
+                    container = "index_get(" + ln + ", " + container + ", " + chain[k] + ")";
+                    k += 1;
+                }
+                let last_idx = chain[len(chain) - 1];
+                if (op == "=") {
+                    return out + indent + "index_set(" + ln + ", " + container + ", " + last_idx + ", " + rhs + ");\n";
+                } else if (op == "+=") {
+                    return out + indent + "index_set(" + ln + ", " + container + ", " + last_idx + ", add(" + ln + ", index_get(" + ln + ", " + container + ", " + last_idx + "), " + rhs + "));\n";
+                } else {
+                    return out + indent + "index_set(" + ln + ", " + container + ", " + last_idx + ", sub(" + ln + ", index_get(" + ln + ", " + container + ", " + last_idx + "), " + rhs + "));\n";
+                }
+            }
+        }
+
+        // Struct field assignment: obj.field = val;
+        if (check("PUNCT", ".")) {
+            advance();
+            let fname = expect("ID", "", "Expected field name after '.'").val;
+            if (check("OP", "=") || check("OP", "+=") || check("OP", "-=")) {
+                let op = advance().val;
+                let rhs = compile_expr();
+                expect("PUNCT", ";", "Expected ';' after field assignment");
+                if (op == "=") {
+                    return out + indent + "field_set(" + ln + ", " + target_var + ", \"" + fname + "\", " + rhs + ");\n";
+                } else if (op == "+=") {
+                    return out + indent + "field_set(" + ln + ", " + target_var + ", \"" + fname + "\", add(" + ln + ", field_get(" + ln + ", " + target_var + ", \"" + fname + "\"), " + rhs + "));\n";
+                } else {
+                    return out + indent + "field_set(" + ln + ", " + target_var + ", \"" + fname + "\", sub(" + ln + ", field_get(" + ln + ", " + target_var + ", \"" + fname + "\"), " + rhs + "));\n";
+                }
+            }
+        }
+
+        // Direct variable assignment: x = val; x += val; x -= val; x *= val; x /= val;
+        if (check("OP", "=") || check("OP", "+=") || check("OP", "-=") || check("OP", "*=") || check("OP", "/=")) {
+            let op = advance().val;
+            let rhs = compile_expr();
+            expect("PUNCT", ";", "Expected ';' after assignment");
+            if (op == "=") { return out + indent + target_var + " = " + rhs + ";\n"; }
+            if (op == "+=") { return out + indent + target_var + " = add(" + ln + ", " + target_var + ", " + rhs + ");\n"; }
+            if (op == "-=") { return out + indent + target_var + " = sub(" + ln + ", " + target_var + ", " + rhs + ");\n"; }
+            if (op == "*=") { return out + indent + target_var + " = mul(" + ln + ", " + target_var + ", " + rhs + ");\n"; }
+            if (op == "/=") { return out + indent + target_var + " = div(" + ln + ", " + target_var + ", " + rhs + ");\n"; }
+        }
+
+        // Rewind to parse general expression statement (e.g. function call)
+        POS -= 1;
+    }
+
+    let expr_stmt = compile_expr();
+    expect("PUNCT", ";", "Expected ';' after expression");
+    return out + indent + expr_stmt + ";\n";
+}
+
+// --- TOP-LEVEL DEFINITIONS ---
+fn compile_struct_def() {
+    expect("KW", "struct", "Expected 'struct'");
+    let sname = expect("ID", "", "Expected struct name").val;
+    expect("PUNCT", "{", "Expected '{' after struct name");
+    let fields = [];
+    while (!check("PUNCT", "}") && !check("END", "")) {
+        let f = expect("ID", "", "Expected struct field name").val;
+        push(fields, "{\"" + f + "\", Value()}");
+        if (!match_tok("PUNCT", ";")) { match_tok("PUNCT", ","); }
+    }
+    expect("PUNCT", "}", "Expected '}' after struct fields");
+    match_tok("PUNCT", ";");
+
+    STRUCT_FIELDS[sname] = fields;
+}
+
+fn compile_function() {
+    expect("KW", "fn", "Expected 'fn'");
+    let fname = expect("ID", "", "Expected function name").val;
+    if (fname == "main") { HAS_MAIN_FN = true; }
+
+    expect("PUNCT", "(", "Expected '(' after function name");
+    let params = [];
+    if (!check("PUNCT", ")")) {
+        while (true) {
+            let p = expect("ID", "", "Expected parameter name").val;
+            push(params, "Value " + safe_ident(p));
+            if (!match_tok("PUNCT", ",")) { break; }
+        }
+    }
+    expect("PUNCT", ")", "Expected ')' after parameters");
+
+    let sig = "Value " + safe_ident(fname) + "(" + join_args(params) + ")";
+    TOP_GLOBALS += sig + ";\n";
+
+    let body = compile_block("    ");
+    TOP_FUNCS += sig + " {\n" + body + "    return Value();\n}\n\n";
+}
+
+fn compile_global_let() {
+    expect("KW", "let", "Expected 'let'");
+    while (true) {
+        let vname = expect("ID", "", "Expected global variable name").val;
+        TOP_GLOBALS += "Value " + safe_ident(vname) + ";\n";
+        if (match_tok("OP", "=")) {
+            let rhs = compile_expr();
+            MAIN_BODY += "        " + safe_ident(vname) + " = " + rhs + ";\n";
+        }
+        if (!match_tok("PUNCT", ",")) { break; }
+    }
+    expect("PUNCT", ";", "Expected ';' after global let declaration");
+}
+

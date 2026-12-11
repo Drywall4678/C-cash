@@ -1,0 +1,65 @@
+// ============================================================================
+// C$ Self-Hosted Compiler — Shared State & Diagnostics
+// ============================================================================
+
+struct Token {
+    kind;
+    val;
+    file;
+    line;
+    col;
+}
+
+// --- GLOBAL COMPILER STATE ---
+let TOKENS = [];
+let POS = 0;
+let SOURCE_LINES = {};
+let TOP_GLOBALS = "";
+let STRUCT_FIELDS = {};
+let IMPORTED_FILES = {};
+let TOP_FUNCS = "";
+let MAIN_BODY = "";
+let HAS_MAIN_FN = false;
+let HAS_ERR = false;
+let ERR_MSG = "";
+
+fn repeat_char(ch, count) {
+    let out = "";
+    let i = 0;
+    while (i < count) {
+        out += ch;
+        i += 1;
+    }
+    return out;
+}
+
+fn fail_at(file, ln, col, msg) {
+    if (!HAS_ERR) {
+        HAS_ERR = true;
+        let loc = file + ":" + string(ln) + ":" + string(col);
+        ERR_MSG = loc + ": error: " + msg;
+        if (has(SOURCE_LINES, file)) {
+            let flines = SOURCE_LINES[file];
+            if (ln >= 1 && ln <= len(flines)) {
+                let src_line = flines[ln - 1];
+                let caret_col = col;
+                if (caret_col < 1) { caret_col = 1; }
+                let gutter = "  " + string(ln) + " | ";
+                let pad = repeat_char(" ", len(gutter) + caret_col - 1);
+                ERR_MSG += "\n" + gutter + src_line + "\n" + pad + "^";
+            }
+        }
+    }
+    return 0;
+}
+
+fn fail(ln, msg) {
+    let file = "<input>";
+    let col = 1;
+    if (len(TOKENS) > 0 && POS < len(TOKENS)) {
+        file = TOKENS[POS].file;
+        col = TOKENS[POS].col;
+        if (ln <= 0) { ln = TOKENS[POS].line; }
+    }
+    return fail_at(file, ln, col, msg);
+}

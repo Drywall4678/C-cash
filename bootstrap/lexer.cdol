@@ -1,0 +1,312 @@
+// ============================================================================
+// C$ Self-Hosted Compiler — Lexer & Recursive Import Preprocessor
+// ============================================================================
+
+fn register_source(file_path, src) {
+    let lines = [];
+    let cur = "";
+    let i = 0;
+    let n = len(src);
+    while (i < n) {
+        if (src[i] == '\n') {
+            push(lines, cur);
+            cur = "";
+        } else if (src[i] != '\r') {
+            cur += string(src[i]);
+        }
+        i += 1;
+    }
+    push(lines, cur);
+    SOURCE_LINES[file_path] = lines;
+}
+// --- CHARACTER CLASSIFICATION ---
+fn is_space(ch) {
+    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+}
+
+fn is_digit(ch) {
+    return ch >= '0' && ch <= '9';
+}
+
+fn is_alpha(ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_';
+}
+
+fn is_alnum(ch) {
+    return is_alpha(ch) || is_digit(ch);
+}
+
+fn is_keyword(id) {
+    let kws = {
+        "int": 1, "float": 1, "char": 1, "string": 1, "map": 1, "void": 1,
+        "let": 1, "auto": 1, "fn": 1, "func": 1, "struct": 1, "import": 1,
+        "change": 1, "if": 1, "else": 1, "while": 1, "for": 1, "in": 1, "return": 1,
+        "printf": 1, "print": 1, "println": 1, "scanf": 1,
+        "switch": 1, "case": 1, "default": 1, "break": 1, "continue": 1,
+        "try": 1, "catch": 1, "and": 1, "or": 1, "not": 1,
+        "true": 1, "false": 1,
+        "push": 1, "pop": 1, "len": 1, "has": 1, "del": 1, "keys": 1,
+        "read_file": 1, "write_file": 1, "remove_file": 1, "args": 1, "exec": 1
+    };
+    return has(kws, id);
+}
+
+// --- LEXER ---
+fn dir_name(p) {
+    let idx = len(p) - 1;
+    while (idx >= 0) {
+        if (p[idx] == '/' || p[idx] == '\\') {
+            if (idx == 0) { return "/"; }
+            let sub = "";
+            let k = 0;
+            while (k < idx) { sub += string(p[k]); k += 1; }
+            return sub;
+        }
+        idx -= 1;
+    }
+    return ".";
+}
+
+fn join_path(base, rel) {
+    if (base == "" || base == ".") { return rel; }
+    if (base[len(base) - 1] == '/' || base[len(base) - 1] == '\\') {
+        return base + rel;
+    }
+    return base + "/" + rel;
+}
+
+fn has_dotdot(p) {
+    let i = 0;
+    let n = len(p);
+    while (i + 1 < n) {
+        if (p[i] == '.' && p[i + 1] == '.') { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+fn normalize_path(p) {
+    let parts = [];
+    let cur = "";
+    let i = 0;
+    let n = len(p);
+    while (i <= n) {
+        if (i == n || p[i] == '/' || p[i] == '\\') {
+            if (cur == "" || cur == ".") {
+                // skip
+            } else if (cur == "..") {
+                if (len(parts) > 0) { pop(parts); }
+            } else {
+                push(parts, cur);
+            }
+            cur = "";
+        } else {
+            cur += string(p[i]);
+        }
+        i += 1;
+    }
+    if (len(parts) == 0) { return "."; }
+    let res = "";
+    let k = 0;
+    while (k < len(parts)) {
+        if (k > 0) { res += "/"; }
+        res += parts[k];
+        k += 1;
+    }
+    return res;
+}
+
+fn lex_file(src, file_path, base_dir) {
+    register_source(file_path, src);
+    let out = [];
+    let i = 0;
+    let n = len(src);
+    let line = 1;
+    let col = 1;
+
+    while (i < n) {
+        let c = src[i];
+        if (is_space(c)) {
+            if (c == '\n') { line += 1; col = 1; }
+            else { col += 1; }
+            i += 1;
+            continue;
+        }
+        if (c == '#') {
+            while (i < n && src[i] != '\n') { i += 1; col += 1; }
+            continue;
+        }
+        if (c == '/' && i + 1 < n && src[i + 1] == '/') {
+            while (i < n && src[i] != '\n') { i += 1; col += 1; }
+            continue;
+        }
+        if (c == '/' && i + 1 < n && src[i + 1] == '*') {
+            i += 2; col += 2;
+            while (i + 1 < n && !(src[i] == '*' && src[i + 1] == '/')) {
+                if (src[i] == '\n') { line += 1; col = 1; }
+                else { col += 1; }
+                i += 1;
+            }
+            if (i + 1 < n) { i += 2; col += 2; }
+            continue;
+        }
+        if (c == '"') {
+            let sl = line;
+            let sc = col;
+            i += 1; col += 1;
+            let s = "";
+            while (i < n && src[i] != '"') {
+                let ch = src[i];
+                i += 1; col += 1;
+                if (ch == '\\' && i < n) {
+                    let esc = src[i];
+                    i += 1; col += 1;
+                    if (esc == 'n') { s += "\n"; }
+                    else if (esc == 't') { s += "\t"; }
+                    else if (esc == 'r') { s += "\r"; }
+                    else if (esc == '0') { s += string(char(0)); }
+                    else if (esc == '\\') { s += "\\"; }
+                    else if (esc == '"') { s += "\""; }
+                    else { s += string(esc); }
+                } else {
+                    s += string(ch);
+                }
+            }
+            if (i >= n) { fail_at(file_path, sl, sc, "Unterminated string literal"); return out; }
+            i += 1; col += 1;
+            push(out, Token { file: file_path, kind: "STR", val: s, line: sl, col: sc });
+            continue;
+        }
+        if (c == '\'') {
+            let sl = line;
+            let sc = col;
+            i += 1; col += 1;
+            if (i >= n) { fail_at(file_path, sl, sc, "Unterminated char literal"); return out; }
+            let ch = src[i];
+            i += 1; col += 1;
+            if (ch == '\\' && i < n) {
+                let esc = src[i];
+                i += 1; col += 1;
+                if (esc == 'n') { ch = '\n'; }
+                else if (esc == 't') { ch = '\t'; }
+                else if (esc == 'r') { ch = '\r'; }
+                else if (esc == '0') { ch = '\0'; }
+                else { ch = esc; }
+            }
+            if (i >= n || src[i] != '\'') { fail_at(file_path, sl, sc, "Unterminated char literal"); return out; }
+            i += 1; col += 1;
+            push(out, Token { file: file_path, kind: "CHAR", val: string(ch), line: sl, col: sc });
+            continue;
+        }
+        if (is_digit(c)) {
+            let sl = line;
+            let sc = col;
+            let num = "";
+            let is_flt = false;
+            while (i < n && (is_digit(src[i]) || src[i] == '.')) {
+                if (src[i] == '.') { is_flt = true; }
+                num += string(src[i]);
+                i += 1; col += 1;
+            }
+            let k = "INT"; if (is_flt) { k = "FLOAT"; }
+            push(out, Token { kind: k, val: num, line: sl, col: sc });
+            continue;
+        }
+        if (is_alpha(c)) {
+            let sl = line;
+            let sc = col;
+            let id = "";
+            while (i < n && is_alnum(src[i])) {
+                id += string(src[i]);
+                i += 1; col += 1;
+            }
+            if (id == "auto") { id = "let"; }
+            if (id == "func") { id = "fn"; }
+            if (id == "and") { push(out, Token { file: file_path, kind: "OP", val: "&&", line: sl, col: sc }); }
+            else if (id == "or") { push(out, Token { file: file_path, kind: "OP", val: "||", line: sl, col: sc }); }
+            else if (id == "not") { push(out, Token { file: file_path, kind: "OP", val: "!", line: sl, col: sc }); }
+            else if (is_keyword(id)) { push(out, Token { file: file_path, kind: "KW", val: id, line: sl, col: sc }); }
+            else { push(out, Token { file: file_path, kind: "ID", val: id, line: sl, col: sc }); }
+            continue;
+        }
+        if (i + 1 < n) {
+            let two = string(c) + string(src[i + 1]);
+            if (two == "++" || two == "--" || two == "+=" || two == "-=" ||
+                two == "*=" || two == "/=" || two == "%=" || two == "==" ||
+                two == "!=" || two == "<=" || two == ">=" || two == "&&" ||
+                two == "||" || two == "<<" || two == ">>" || two == "->") {
+                push(out, Token { file: file_path, kind: "OP", val: two, line: line, col: col });
+                i += 2; col += 2;
+                continue;
+            }
+        }
+        let one = string(c);
+        if (one == "+" || one == "-" || one == "*" || one == "/" || one == "%" ||
+            one == "<" || one == ">" || one == "=" || one == "!" || one == "&" ||
+            one == "|" || one == "^" || one == "~") {
+            push(out, Token { file: file_path, kind: "OP", val: one, line: line, col: col });
+            i += 1; col += 1;
+            continue;
+        }
+        if (one == "(" || one == ")" || one == "{" || one == "}" ||
+            one == "[" || one == "]" || one == ";" || one == "," ||
+            one == ":" || one == ".") {
+            push(out, Token { file: file_path, kind: "PUNCT", val: one, line: line, col: col });
+            i += 1; col += 1;
+            continue;
+        }
+        fail_at(file_path, line, col, "Unexpected character '" + one + "'");
+        return out;
+    }
+    let expanded = [];
+    let idx = 0;
+    let total = len(out);
+    while (idx < total) {
+        if (out[idx].kind == "KW" && out[idx].val == "import") {
+            let imp_line = out[idx].line;
+            let imp_col = out[idx].col;
+            if (idx + 2 >= total || out[idx + 1].kind != "STR" || out[idx + 2].val != ";") {
+                fail_at(file_path, imp_line, imp_col, "Expected import \"path.cdol\";");
+                return expanded;
+            }
+            let rel_path = out[idx + 1].val;
+            if (len(rel_path) == 0 || rel_path[0] == '/' || rel_path[0] == '\\' || has_dotdot(rel_path)) {
+                fail_at(file_path, imp_line, imp_col, "Unsafe import path '" + rel_path + "'");
+                return expanded;
+            }
+            let full_path = join_path(base_dir, rel_path);
+            let canon = normalize_path(full_path);
+            if (!has(IMPORTED_FILES, canon)) {
+                IMPORTED_FILES[canon] = true;
+                let sub_src = read_file(full_path);
+                let sub_dir = dir_name(full_path);
+                let sub_toks = lex_file(sub_src, full_path, sub_dir);
+                if (HAS_ERR) { return expanded; }
+                let si = 0;
+                while (si < len(sub_toks)) {
+                    push(expanded, sub_toks[si]);
+                    si += 1;
+                }
+            }
+            idx += 3;
+            continue;
+        }
+        push(expanded, out[idx]);
+        idx += 1;
+    }
+    return expanded;
+}
+
+fn lex(src, file_path, base_dir) {
+    let toks = lex_file(src, file_path, base_dir);
+    let end_file = file_path;
+    let end_line = 1;
+    let end_col = 1;
+    if (len(toks) > 0) {
+        end_file = toks[len(toks) - 1].file;
+        end_line = toks[len(toks) - 1].line;
+        end_col = toks[len(toks) - 1].col;
+    }
+    push(toks, Token { file: end_file, kind: "END", val: "", line: end_line, col: end_col });
+    return toks;
+}
