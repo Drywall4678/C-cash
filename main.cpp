@@ -82,8 +82,9 @@ int main(int argc, char* argv[]) {
             }
         }
 
+        std::string base_dir = in_path.parent_path().empty() ? "." : in_path.parent_path().string();
         try {
-            return compile_cdollar_to_binary(code, output_path, runtime_dir, emit_cpp) ? 0 : 1;
+            return compile_cdollar_to_binary(code, output_path, runtime_dir, emit_cpp, base_dir) ? 0 : 1;
         } catch (const CError& e) {
             std::cerr << format_diagnostic(code, e.line, e.col, e.what());
             return 1;
@@ -95,10 +96,13 @@ int main(int argc, char* argv[]) {
 
     // Interpreter Mode
     std::vector<std::string> script_args;
+    std::string base_dir = ".";
     if (argc > 1) {
         if (!read_source_file(argv[1], code)) {
             return 1;
         }
+        std::filesystem::path script_p(argv[1]);
+        if (!script_p.parent_path().empty()) base_dir = script_p.parent_path().string();
         for (int i = 2; i < argc && script_args.size() < MAX_CLI_ARGS; ++i) {
             std::string s(argv[i]);
             if (s.size() > MAX_CLI_ARG_LEN) s.resize(MAX_CLI_ARG_LEN);
@@ -126,7 +130,7 @@ int main(int argc, char* argv[]) {
     }
 
     try {
-        return execute_cdollar(code, script_args);
+        return execute_cdollar(code, script_args, base_dir);
     } catch (const CError& e) {
         std::cerr << format_diagnostic(code, e.line, e.col, e.what());
         return 1;

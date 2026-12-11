@@ -1,5 +1,8 @@
 #include "c-cash.hpp"
 #include <sstream>
+#include <fstream>
+#include <filesystem>
+#include <unordered_set>
 #include <cctype>
 #include <climits>
 #include <cmath>
@@ -31,7 +34,7 @@ std::string format_diagnostic(const std::string& src, int line, int col, const s
 
 // --- VALUE CONVERSION & CHECKED ARITHMETIC ---
 std::string type_name(const Value& v) {
-    if (std::holds_alternative<int>(v)) return "int";
+    if (std::holds_alternative<int64_t>(v)) return "int";
     if (std::holds_alternative<double>(v)) return "float";
     if (std::holds_alternative<char>(v)) return "char";
     if (std::holds_alternative<std::string>(v)) return "string";
@@ -41,7 +44,7 @@ std::string type_name(const Value& v) {
 }
 
 bool to_bool(const Value& v) {
-    if (std::holds_alternative<int>(v)) return std::get<int>(v) != 0;
+    if (std::holds_alternative<int64_t>(v)) return std::get<int64_t>(v) != 0;
     if (std::holds_alternative<double>(v)) return std::get<double>(v) != 0.0;
     if (std::holds_alternative<char>(v)) return std::get<char>(v) != '\0';
     if (std::holds_alternative<std::string>(v)) return !std::get<std::string>(v).empty();
@@ -51,7 +54,7 @@ bool to_bool(const Value& v) {
 }
 
 double to_double(const Value& v, int line, int col) {
-    if (std::holds_alternative<int>(v)) return static_cast<double>(std::get<int>(v));
+    if (std::holds_alternative<int64_t>(v)) return static_cast<double>(std::get<int64_t>(v));
     if (std::holds_alternative<double>(v)) return std::get<double>(v);
     if (std::holds_alternative<char>(v)) return static_cast<double>(std::get<char>(v));
     if (std::holds_alternative<std::string>(v)) {
@@ -68,21 +71,21 @@ double to_double(const Value& v, int line, int col) {
     throw CError(line, col, "Type Error: Cannot convert " + type_name(v) + " to float");
 }
 
-int to_int(const Value& v, int line, int col) {
-    if (std::holds_alternative<int>(v)) return std::get<int>(v);
+int64_t to_int(const Value& v, int line, int col) {
+    if (std::holds_alternative<int64_t>(v)) return std::get<int64_t>(v);
     if (std::holds_alternative<double>(v)) {
         double d = std::get<double>(v);
-        if (!std::isfinite(d) || d > static_cast<double>(INT_MAX) || d < static_cast<double>(INT_MIN)) {
+        if (!std::isfinite(d) || d >= 9223372036854775808.0 || d < -9223372036854775808.0) {
             throw CError(line, col, "Undefined Behavior Blocked: Float-to-int conversion overflow (" + std::to_string(d) + ")");
         }
-        return static_cast<int>(d);
+        return static_cast<int64_t>(d);
     }
-    if (std::holds_alternative<char>(v)) return static_cast<int>(std::get<char>(v));
+    if (std::holds_alternative<char>(v)) return static_cast<int64_t>(std::get<char>(v));
     if (std::holds_alternative<std::string>(v)) {
         try {
             size_t idx = 0;
             const auto& s = std::get<std::string>(v);
-            int res = std::stoi(s, &idx);
+            int64_t res = std::stoll(s, &idx);
             if (idx != s.size()) throw std::invalid_argument("bad int");
             return res;
         } catch (...) {
@@ -94,7 +97,7 @@ int to_int(const Value& v, int line, int col) {
 
 std::string to_str(const Value& v, int depth, int line, int col) {
     if (depth > 16) return "{...}";
-    if (std::holds_alternative<int>(v)) return std::to_string(std::get<int>(v));
+    if (std::holds_alternative<int64_t>(v)) return std::to_string(std::get<int64_t>(v));
     if (std::holds_alternative<double>(v)) {
         std::ostringstream oss;
         oss << std::get<double>(v);
@@ -166,8 +169,8 @@ std::string make_map_key(const Value& key, int line, int col, std::string& displ
         display_key = "\"" + std::get<std::string>(key) + "\"";
         return "string:" + std::get<std::string>(key);
     }
-    if (std::holds_alternative<int>(key)) {
-        display_key = std::to_string(std::get<int>(key));
+    if (std::holds_alternative<int64_t>(key)) {
+        display_key = std::to_string(std::get<int64_t>(key));
         return "int:" + display_key;
     }
     if (std::holds_alternative<char>(key)) {
@@ -198,64 +201,60 @@ Value cast_value(const Value& v, VarType target, int line, int col) {
     }
 }
 
-int safe_add(int a, int b, int l, int c) {
-    int res;
+int64_t safe_add(int64_t a, int64_t b, int l, int c) {
+    int64_t res;
     if (__builtin_add_overflow(a, b, &res)) {
         throw CError(l, c, "Undefined Behavior Blocked: Signed integer overflow in (" + std::to_string(a) + " + " + std::to_string(b) + ")");
     }
     return res;
 }
-int safe_sub(int a, int b, int l, int c) {
-    int res;
+int64_t safe_sub(int64_t a, int64_t b, int l, int c) {
+    int64_t res;
     if (__builtin_sub_overflow(a, b, &res)) {
         throw CError(l, c, "Undefined Behavior Blocked: Signed integer overflow in (" + std::to_string(a) + " - " + std::to_string(b) + ")");
     }
     return res;
 }
-int safe_mul(int a, int b, int l, int c) {
-    int res;
+int64_t safe_mul(int64_t a, int64_t b, int l, int c) {
+    int64_t res;
     if (__builtin_mul_overflow(a, b, &res)) {
         throw CError(l, c, "Undefined Behavior Blocked: Signed integer overflow in (" + std::to_string(a) + " * " + std::to_string(b) + ")");
     }
     return res;
 }
-int safe_div(int a, int b, int l, int c) {
+int64_t safe_div(int64_t a, int64_t b, int l, int c) {
     if (b == 0) throw CError(l, c, "Undefined Behavior Blocked: Division by zero (" + std::to_string(a) + " / 0)");
-    if (a == INT_MIN && b == -1) throw CError(l, c, "Undefined Behavior Blocked: Signed integer overflow in (INT_MIN / -1)");
+    if (a == INT64_MIN && b == -1) throw CError(l, c, "Undefined Behavior Blocked: Signed integer overflow in (INT64_MIN / -1)");
     return a / b;
 }
-int safe_mod(int a, int b, int l, int c) {
+int64_t safe_mod(int64_t a, int64_t b, int l, int c) {
     if (b == 0) throw CError(l, c, "Undefined Behavior Blocked: Modulo by zero (" + std::to_string(a) + " % 0)");
-    if (a == INT_MIN && b == -1) throw CError(l, c, "Undefined Behavior Blocked: Signed integer overflow in (INT_MIN % -1)");
+    if (a == INT64_MIN && b == -1) throw CError(l, c, "Undefined Behavior Blocked: Signed integer overflow in (INT64_MIN % -1)");
     return a % b;
 }
-int safe_shl(int a, int b, int l, int c) {
-    if (b < 0 || b >= 32) {
-        throw CError(l, c, "Undefined Behavior Blocked: Invalid left-shift amount (" + std::to_string(b) + "); must be between 0 and 31");
+int64_t safe_shl(int64_t a, int64_t b, int l, int c) {
+    if (b < 0 || b >= 64) {
+        throw CError(l, c, "Undefined Behavior Blocked: Invalid left-shift amount (" + std::to_string(b) + "); must be between 0 and 63");
     }
     if (a < 0) {
         throw CError(l, c, "Undefined Behavior Blocked: Left-shifting a negative integer (" + std::to_string(a) + " << " + std::to_string(b) + ")");
     }
-    uint64_t shifted = static_cast<uint64_t>(a) << b;
-    if (shifted > static_cast<uint64_t>(INT_MAX)) {
-        throw CError(l, c, "Undefined Behavior Blocked: Left-shift overflow (" + std::to_string(a) + " << " + std::to_string(b) + ")");
-    }
-    return static_cast<int>(shifted);
+    return static_cast<int64_t>(static_cast<uint64_t>(a) << b);
 }
-int safe_shr(int a, int b, int l, int c) {
-    if (b < 0 || b >= 32) {
-        throw CError(l, c, "Undefined Behavior Blocked: Invalid right-shift amount (" + std::to_string(b) + "); must be between 0 and 31");
-    }
-    if (a < 0) {
-        throw CError(l, c, "Undefined Behavior Blocked: Right-shifting a negative integer (" + std::to_string(a) + " >> " + std::to_string(b) + ")");
+int64_t safe_shr(int64_t a, int64_t b, int l, int c) {
+    if (b < 0 || b >= 64) {
+        throw CError(l, c, "Undefined Behavior Blocked: Invalid right-shift amount (" + std::to_string(b) + "); must be between 0 and 63");
     }
     return a >> b;
 }
 
-// --- LEXER ---
-std::vector<Token> tokenize(const std::string& src) {
+namespace {
+
+std::vector<Token> tokenize_internal(const std::string& src,
+                                     const std::string& base_dir,
+                                     std::unordered_set<std::string>& imported_files) {
     if (src.size() > MAX_SOURCE_BYTES) {
-        throw CError(1, 1, "Security Error: Source code exceeds 1 MB limit", false);
+        throw CError(1, 1, "Security Error: Source code exceeds 16 MB limit", false);
     }
     if (src.find('\0') != std::string::npos) {
         throw CError(1, 1, "Security Error: Null-byte injection detected in source code", false);
@@ -273,28 +272,30 @@ std::vector<Token> tokenize(const std::string& src) {
     };
 
     static const std::unordered_map<std::string, TokKind> keywords = {
-        {"int", TokKind::INT},             {"float", TokKind::FLOAT},
-        {"char", TokKind::CHAR},           {"string", TokKind::STRING_TYPE},
-        {"map", TokKind::MAP_TYPE},        {"void", TokKind::VOID},
-        {"let", TokKind::LET},             {"auto", TokKind::LET},
-        {"fn", TokKind::FN},               {"func", TokKind::FN},
-        {"struct", TokKind::STRUCT},       {"change", TokKind::CHANGE},
-        {"if", TokKind::IF},               {"else", TokKind::ELSE},
-        {"while", TokKind::WHILE},         {"for", TokKind::FOR},
-        {"in", TokKind::IN},               {"return", TokKind::RETURN},
-        {"printf", TokKind::PRINTF},       {"print", TokKind::PRINT},
-        {"println", TokKind::PRINTLN},     {"scanf", TokKind::SCANF},
-        {"switch", TokKind::SWITCH},       {"case", TokKind::CASE},
-        {"default", TokKind::DEFAULT},     {"break", TokKind::BREAK},
-        {"continue", TokKind::CONTINUE},   {"try", TokKind::TRY},
-        {"catch", TokKind::CATCH},         {"and", TokKind::AND},
-        {"or", TokKind::OR},               {"not", TokKind::NOT},
-        {"true", TokKind::TRUE_LIT},       {"false", TokKind::FALSE_LIT},
-        {"push", TokKind::PUSH},           {"pop", TokKind::POP},
-        {"len", TokKind::LEN},             {"has", TokKind::HAS},
-        {"del", TokKind::DEL},             {"keys", TokKind::KEYS},
-        {"read_file", TokKind::READ_FILE}, {"write_file", TokKind::WRITE_FILE},
-        {"args", TokKind::ARGS},           {"exec", TokKind::EXEC}
+        {"int", TokKind::INT},               {"float", TokKind::FLOAT},
+        {"char", TokKind::CHAR},             {"string", TokKind::STRING_TYPE},
+        {"map", TokKind::MAP_TYPE},          {"void", TokKind::VOID},
+        {"let", TokKind::LET},               {"auto", TokKind::LET},
+        {"fn", TokKind::FN},                 {"func", TokKind::FN},
+        {"struct", TokKind::STRUCT},         {"import", TokKind::IMPORT},
+        {"change", TokKind::CHANGE},
+        {"if", TokKind::IF},                 {"else", TokKind::ELSE},
+        {"while", TokKind::WHILE},           {"for", TokKind::FOR},
+        {"in", TokKind::IN},                 {"return", TokKind::RETURN},
+        {"printf", TokKind::PRINTF},         {"print", TokKind::PRINT},
+        {"println", TokKind::PRINTLN},       {"scanf", TokKind::SCANF},
+        {"switch", TokKind::SWITCH},         {"case", TokKind::CASE},
+        {"default", TokKind::DEFAULT},       {"break", TokKind::BREAK},
+        {"continue", TokKind::CONTINUE},     {"try", TokKind::TRY},
+        {"catch", TokKind::CATCH},           {"and", TokKind::AND},
+        {"or", TokKind::OR},                 {"not", TokKind::NOT},
+        {"true", TokKind::TRUE_LIT},         {"false", TokKind::FALSE_LIT},
+        {"push", TokKind::PUSH},             {"pop", TokKind::POP},
+        {"len", TokKind::LEN},               {"has", TokKind::HAS},
+        {"del", TokKind::DEL},               {"keys", TokKind::KEYS},
+        {"read_file", TokKind::READ_FILE},   {"write_file", TokKind::WRITE_FILE},
+        {"remove_file", TokKind::REMOVE_FILE}, {"args", TokKind::ARGS},
+        {"exec", TokKind::EXEC}
     };
 
     while (i < n) {
@@ -331,6 +332,8 @@ std::vector<Token> tokenize(const std::string& src) {
                     char esc = advance();
                     if (esc == 'n') str += '\n';
                     else if (esc == 't') str += '\t';
+                    else if (esc == 'r') str += '\r';
+                    else if (esc == '0') str += '\0';
                     else if (esc == '\\') str += '\\';
                     else if (esc == '"') str += '"';
                     else str += esc;
@@ -355,6 +358,7 @@ std::vector<Token> tokenize(const std::string& src) {
                 char esc = advance();
                 if (esc == 'n') c = '\n';
                 else if (esc == 't') c = '\t';
+                else if (esc == 'r') c = '\r';
                 else if (esc == '0') c = '\0';
                 else c = esc;
             }
@@ -411,6 +415,46 @@ std::vector<Token> tokenize(const std::string& src) {
             throw CError(start_line, start_col, "Syntax Error: Unexpected character '" + one + "'", false);
         }
     }
-    tokens.push_back({TokKind::END, "", line, col});
-    return tokens;
+
+    // Expand `import "rel/path.cdol";` statements inline
+    std::vector<Token> expanded;
+    expanded.reserve(tokens.size());
+    for (size_t idx = 0; idx < tokens.size(); ++idx) {
+        if (tokens[idx].kind == TokKind::IMPORT) {
+            int imp_line = tokens[idx].line, imp_col = tokens[idx].col;
+            if (idx + 2 >= tokens.size() || tokens[idx + 1].kind != TokKind::STR_LIT || tokens[idx + 2].val != ";") {
+                throw CError(imp_line, imp_col, "Syntax Error: Expected import \"path.cdol\";", false);
+            }
+            std::string rel_path = tokens[idx + 1].val;
+            if (rel_path.empty() || rel_path[0] == '/' || rel_path[0] == '\\' || rel_path.find("..") != std::string::npos) {
+                throw CError(imp_line, imp_col, "Security Error: Unsafe import path '" + rel_path + "'", false);
+            }
+            std::filesystem::path full_path = std::filesystem::path(base_dir) / rel_path;
+            std::string canon = std::filesystem::weakly_canonical(full_path).string();
+            if (imported_files.insert(canon).second) {
+                std::ifstream in(full_path, std::ios::binary);
+                if (!in) {
+                    throw CError(imp_line, imp_col, "Import Error: Could not open '" + full_path.string() + "'", false);
+                }
+                std::ostringstream ss;
+                ss << in.rdbuf();
+                std::string sub_dir = full_path.parent_path().empty() ? "." : full_path.parent_path().string();
+                auto sub_toks = tokenize_internal(ss.str(), sub_dir, imported_files);
+                expanded.insert(expanded.end(), sub_toks.begin(), sub_toks.end());
+            }
+            idx += 2;
+            continue;
+        }
+        expanded.push_back(std::move(tokens[idx]));
+    }
+    return expanded;
+}
+
+} // namespace
+
+std::vector<Token> tokenize(const std::string& src, const std::string& base_dir) {
+    std::unordered_set<std::string> imported_files;
+    auto toks = tokenize_internal(src, base_dir, imported_files);
+    toks.push_back({TokKind::END, "", toks.empty() ? 1 : toks.back().line, toks.empty() ? 1 : toks.back().col});
+    return toks;
 }

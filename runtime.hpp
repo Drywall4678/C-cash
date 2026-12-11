@@ -24,14 +24,14 @@
 namespace ccash {
 
 // Sandbox limits (Zero-UB resource protection)
-constexpr size_t MAX_STEPS        = 50'000'000;
+constexpr size_t MAX_STEPS        = 500'000'000;
 constexpr size_t MAX_CONTAINER    = 1'000'000;
-constexpr size_t MAX_STRING_LEN   = 10'000'000;
-constexpr size_t MAX_FILE_BYTES   = 1024 * 1024;   // 1 MB
+constexpr size_t MAX_STRING_LEN   = 16 * 1024 * 1024;
+constexpr size_t MAX_FILE_BYTES   = 16 * 1024 * 1024; // 16 MB
 constexpr size_t MAX_CLI_ARGS     = 256;
 constexpr size_t MAX_CLI_ARG_LEN  = 4096;
-constexpr size_t MAX_EXEC_CMD_LEN = 512;
-constexpr size_t MAX_EXEC_OUTPUT  = 65536;         // 64 KB
+constexpr size_t MAX_EXEC_CMD_LEN = 2048;
+constexpr size_t MAX_EXEC_OUTPUT  = 1024 * 1024;      // 1 MB
 
 struct RuntimeError : public std::runtime_error {
     int line;
@@ -494,6 +494,20 @@ inline Value c_write_file(int ln, const Value& path_val, const Value& text_val) 
     return static_cast<int64_t>(payload.size());
 }
 
+inline Value c_remove_file(int ln, const Value& path_val) {
+    path_val.require_init(ln);
+    if (!path_val.is_str()) {
+        throw RuntimeError(ln, "Type Error: remove_file() expects a string path");
+    }
+    const std::string& path = std::get<std::string>(path_val.v);
+    validate_sandbox_path(ln, path);
+
+    if (std::remove(path.c_str()) != 0) {
+        throw RuntimeError(ln, "File I/O Error: Could not remove '" + path + "'");
+    }
+    return Value(1);
+}
+
 inline Value c_exec(int ln, const Value& cmd_val) {
     cmd_val.require_init(ln);
     if (!cmd_val.is_str()) {
@@ -603,11 +617,12 @@ inline Value del(int ln, Value& container, const Value& key) {
     if (it == m.data.end()) {
         throw RuntimeError(ln, "Missing-Key Safety Error: Cannot delete nonexistent key \"" + k + "\"");
     }
+    Value removed = std::move(it->second);
     m.data.erase(it);
     for (size_t i = 0; i < m.order.size(); ++i) {
         if (m.order[i] == k) { m.order.erase(m.order.begin() + i); break; }
     }
-    return Value(1);
+    return removed;
 }
 
 inline Value keys(int ln, const Value& container) {

@@ -1,8 +1,11 @@
-cat << 'EOF' > .gitignore
-*.o
-build/
 c$
-.parity_*
-.interp_out.txt
-.comp_out.txt
-EOF
+*.o
+*.out
+.DS_Store
+# Compiled binaries & build artifacts
+c$
+ccash
+ccash_stage*
+*.o
+*.tmp.cpp
+stage*_gen.cpp

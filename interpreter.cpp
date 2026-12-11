@@ -152,7 +152,7 @@ class Interpreter {
         throw err_at(tok, "Reference Error: Undefined variable '" + name + "'");
     }
 
-    void set_array_elem(const std::string& name, int idx, Value val, const Token& tok) {
+    void set_array_elem(const std::string& name, int64_t idx, Value val, const Token& tok) {
         Value arr_val = get_var(name, tok);
         if (!std::holds_alternative<ArrayPtr>(arr_val)) {
             throw err_at(tok, "Type Error: '" + name + "' is not an array");
@@ -349,7 +349,7 @@ class Interpreter {
                 Value def_val = eval_expr();
                 instance->fields[f.name] = StructFieldSlot{std::move(def_val), true};
             } else {
-                instance->fields[f.name] = StructFieldSlot{0, false};
+                instance->fields[f.name] = StructFieldSlot{int64_t(0), false};
             }
         }
         pos = saved_pos;
@@ -398,7 +398,7 @@ class Interpreter {
                 if (is_global) scopes[0][name] = VarSlot{std::move(val), true};
                 else set_var(name, std::move(val), true, true, name_tok);
             } else {
-                if (is_global) scopes[0][name] = VarSlot{0, false};
+                if (is_global) scopes[0][name] = VarSlot{int64_t(0), false};
                 else set_var(name, 0, true, false, name_tok);
             }
 
@@ -673,7 +673,7 @@ class Interpreter {
         consume(")");
 
         size_t arg_idx = 0;
-        int items_read = 0;
+        int64_t items_read = 0;
 
         for (size_t i = 0; i < fmt.size(); ++i) {
             if (std::isspace(static_cast<unsigned char>(fmt[i]))) {
@@ -713,7 +713,7 @@ class Interpreter {
                     if (std::holds_alternative<MapPtr>(container)) {
                         set_map_elem(target.name, target.subscript_val, std::move(parsed_val), target.tok, target.subscript_tok);
                     } else {
-                        int idx = to_int(target.subscript_val, target.subscript_tok.line, target.subscript_tok.col);
+                        int64_t idx = to_int(target.subscript_val, target.subscript_tok.line, target.subscript_tok.col);
                         set_array_elem(target.name, idx, std::move(parsed_val), target.tok);
                     }
                 } else {
@@ -891,7 +891,7 @@ class Interpreter {
             consume(";");
         } else if (k == TokKind::RETURN) {
             consume("return");
-            Value val = (peek().val == ";") ? Value(0) : eval_expr();
+            Value val = (peek().val == ";") ? Value(int64_t(0)) : eval_expr();
             consume(";");
             throw ReturnSignal{val};
         } else if (k == TokKind::IF) {
@@ -972,20 +972,20 @@ class Interpreter {
         if (std::holds_alternative<std::string>(l) && std::holds_alternative<std::string>(r)) {
             const auto& ls = std::get<std::string>(l);
             const auto& rs = std::get<std::string>(r);
-            if (op == "==") return int(ls == rs);
-            if (op == "!=") return int(ls != rs);
-            if (op == "<")  return int(ls < rs);
-            if (op == ">")  return int(ls > rs);
-            if (op == "<=") return int(ls <= rs);
-            if (op == ">=") return int(ls >= rs);
+            if (op == "==") return int64_t(ls == rs);
+            if (op == "!=") return int64_t(ls != rs);
+            if (op == "<")  return int64_t(ls < rs);
+            if (op == ">")  return int64_t(ls > rs);
+            if (op == "<=") return int64_t(ls <= rs);
+            if (op == ">=") return int64_t(ls >= rs);
         }
 
         if (op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>") {
-            if (!std::holds_alternative<int>(l) || !std::holds_alternative<int>(r)) {
+            if (!std::holds_alternative<int64_t>(l) || !std::holds_alternative<int64_t>(r)) {
                 throw err_at(op_tok, "Type Error: Bitwise operator '" + op + "' requires integer operands, got " +
                                      type_name(l) + " and " + type_name(r));
             }
-            int li = std::get<int>(l), ri = std::get<int>(r);
+            int64_t li = std::get<int64_t>(l), ri = std::get<int64_t>(r);
             if (op == "&")  return li & ri;
             if (op == "|")  return li | ri;
             if (op == "^")  return li ^ ri;
@@ -1004,12 +1004,12 @@ class Interpreter {
                 if (rd == 0.0) throw err_at(op_tok, "Undefined Behavior Blocked: Floating-point division by zero");
                 res = ld / rd;
             }
-            else if (op == "==") return int(ld == rd);
-            else if (op == "!=") return int(ld != rd);
-            else if (op == "<")  return int(ld < rd);
-            else if (op == ">")  return int(ld > rd);
-            else if (op == "<=") return int(ld <= rd);
-            else if (op == ">=") return int(ld >= rd);
+            else if (op == "==") return int64_t(ld == rd);
+            else if (op == "!=") return int64_t(ld != rd);
+            else if (op == "<")  return int64_t(ld < rd);
+            else if (op == ">")  return int64_t(ld > rd);
+            else if (op == "<=") return int64_t(ld <= rd);
+            else if (op == ">=") return int64_t(ld >= rd);
             else throw err_at(op_tok, "Type Error: Invalid operator '" + op + "' for float");
 
             if (!std::isfinite(res)) {
@@ -1017,18 +1017,18 @@ class Interpreter {
             }
             return res;
         } else {
-            int li = to_int(l, line, col), ri = to_int(r, line, col);
+            int64_t li = to_int(l, line, col), ri = to_int(r, line, col);
             if (op == "+")  return safe_add(li, ri, line, col);
             if (op == "-")  return safe_sub(li, ri, line, col);
             if (op == "*")  return safe_mul(li, ri, line, col);
             if (op == "/")  return safe_div(li, ri, line, col);
             if (op == "%")  return safe_mod(li, ri, line, col);
-            if (op == "==") return int(li == ri);
-            if (op == "!=") return int(li != ri);
-            if (op == "<")  return int(li < ri);
-            if (op == ">")  return int(li > ri);
-            if (op == "<=") return int(li <= ri);
-            if (op == ">=") return int(li >= ri);
+            if (op == "==") return int64_t(li == ri);
+            if (op == "!=") return int64_t(li != ri);
+            if (op == "<")  return int64_t(li < ri);
+            if (op == ">")  return int64_t(li > ri);
+            if (op == "<=") return int64_t(li <= ri);
+            if (op == ">=") return int64_t(li >= ri);
         }
         throw err_at(op_tok, "Type Error: Invalid operator '" + op + "' for types " + type_name(l) + " and " + type_name(r));
     }
@@ -1101,7 +1101,7 @@ class Interpreter {
                     Value container = get_var(name, name_tok);
 
                     if (std::holds_alternative<ArrayPtr>(container)) {
-                        int idx = to_int(key_val, key_tok.line, key_tok.col);
+                        int64_t idx = to_int(key_val, key_tok.line, key_tok.col);
                         const auto& elems = std::get<ArrayPtr>(container)->elements;
                         if (idx < 0 || static_cast<size_t>(idx) >= elems.size()) {
                             throw err_at(key_tok, "Undefined Behavior Blocked (Out-of-Bounds Write): Index " + std::to_string(idx) +
@@ -1140,12 +1140,12 @@ class Interpreter {
         while (peek().val == "||" || peek().kind == TokKind::OR) {
             consume();
             if (to_bool(left)) {
-                left = 1;
+                left = int64_t(1);
                 Value right = eval_and();
                 (void)right;
             } else {
                 Value right = eval_and();
-                left = to_bool(right) ? 1 : 0;
+                left = to_bool(right) ? int64_t(1) : int64_t(0);
             }
         }
         return left;
@@ -1156,7 +1156,7 @@ class Interpreter {
         while (peek().val == "&&" || peek().kind == TokKind::AND) {
             consume();
             Value right = eval_bit_or();
-            left = (to_bool(left) && to_bool(right)) ? 1 : 0;
+            left = (to_bool(left) && to_bool(right)) ? int64_t(1) : int64_t(0);
         }
         return left;
     }
@@ -1213,14 +1213,14 @@ class Interpreter {
                     std::string disp_key;
                     std::string internal_key = make_map_key(left, in_tok.line, in_tok.col, disp_key);
                     const auto& m = std::get<MapPtr>(container);
-                    left = (m->entries.find(internal_key) != m->entries.end()) ? 1 : 0;
+                    left = (m->entries.find(internal_key) != m->entries.end()) ? int64_t(1) : int64_t(0);
                 } else if (std::holds_alternative<StructPtr>(container)) {
                     const auto& st = *std::get<StructPtr>(container);
                     std::string fname = to_str(left, 0, in_tok.line, in_tok.col);
-                    left = (st.fields.find(fname) != st.fields.end()) ? 1 : 0;
+                    left = (st.fields.find(fname) != st.fields.end()) ? int64_t(1) : int64_t(0);
                 } else if (std::holds_alternative<ArrayPtr>(container)) {
                     const auto& elems = std::get<ArrayPtr>(container)->elements;
-                    int found = 0;
+                    int64_t found = 0;
                     for (const auto& el : elems) {
                         if (el.index() == left.index() && to_str(el) == to_str(left)) {
                             found = 1;
@@ -1231,7 +1231,7 @@ class Interpreter {
                 } else if (std::holds_alternative<std::string>(container)) {
                     const auto& haystack = std::get<std::string>(container);
                     std::string needle = to_str(left, 0, in_tok.line, in_tok.col);
-                    left = (haystack.find(needle) != std::string::npos) ? 1 : 0;
+                    left = (haystack.find(needle) != std::string::npos) ? int64_t(1) : int64_t(0);
                 } else {
                     throw err_at(col_tok, "Type Error: 'in' requires a map, struct, array, or string, got " + type_name(container));
                 }
@@ -1291,8 +1291,8 @@ class Interpreter {
             Value operand = eval_unary();
             if (op == "!" || op_tok.kind == TokKind::NOT) return to_bool(operand) ? 0 : 1;
             if (op == "~") {
-                if (!std::holds_alternative<int>(operand)) throw err_at(op_tok, "Type Error: Bitwise '~' requires an integer");
-                return ~std::get<int>(operand);
+                if (!std::holds_alternative<int64_t>(operand)) throw err_at(op_tok, "Type Error: Bitwise '~' requires an integer");
+                return ~std::get<int64_t>(operand);
             }
             if (std::holds_alternative<double>(operand)) return -std::get<double>(operand);
             return safe_sub(0, to_int(operand, op_tok.line, op_tok.col), op_tok.line, op_tok.col);
@@ -1311,7 +1311,7 @@ class Interpreter {
                 consume("]");
 
                 if (std::holds_alternative<ArrayPtr>(val)) {
-                    int idx = to_int(key_val, key_tok.line, key_tok.col);
+                    int64_t idx = to_int(key_val, key_tok.line, key_tok.col);
                     const auto& elems = std::get<ArrayPtr>(val)->elements;
                     if (idx < 0 || static_cast<size_t>(idx) >= elems.size()) {
                         throw err_at(key_tok, "Undefined Behavior Blocked (Out-of-Bounds Read): Index " + std::to_string(idx) +
@@ -1329,7 +1329,7 @@ class Interpreter {
                     }
                     val = it->second;
                 } else if (std::holds_alternative<std::string>(val)) {
-                    int idx = to_int(key_val, key_tok.line, key_tok.col);
+                    int64_t idx = to_int(key_val, key_tok.line, key_tok.col);
                     const auto& s = std::get<std::string>(val);
                     if (idx < 0 || static_cast<size_t>(idx) >= s.size()) {
                         throw err_at(key_tok, "Undefined Behavior Blocked (Out-of-Bounds Read): Index " + std::to_string(idx) +
@@ -1358,8 +1358,8 @@ class Interpreter {
     Value eval_primary() {
         Token tok = peek();
         if (tok.kind == TokKind::INT_LIT) {
-            try { return std::stoi(consume()); }
-            catch (...) { throw err_at(tok, "Undefined Behavior Blocked: Integer literal '" + tok.val + "' overflows 32-bit int range"); }
+            try { return static_cast<int64_t>(std::stoll(consume())); }
+            catch (...) { throw err_at(tok, "Undefined Behavior Blocked: Integer literal '" + tok.val + "' overflows 64-bit int range"); }
         }
         if (tok.kind == TokKind::FLOAT_LIT) {
             try {
@@ -1372,8 +1372,8 @@ class Interpreter {
         }
         if (tok.kind == TokKind::CHAR_LIT) return consume()[0];
         if (tok.kind == TokKind::STR_LIT) return consume();
-        if (tok.kind == TokKind::TRUE_LIT) { consume(); return 1; }
-        if (tok.kind == TokKind::FALSE_LIT) { consume(); return 0; }
+        if (tok.kind == TokKind::TRUE_LIT) { consume(); return int64_t(1); }
+        if (tok.kind == TokKind::FALSE_LIT) { consume(); return int64_t(0); }
         if (tok.val == "[") return parse_array_literal(tok);
         if (tok.val == "{") return parse_map_literal(tok);
 
@@ -1457,7 +1457,43 @@ class Interpreter {
             if (!out) {
                 throw err_at(path_tok, "File I/O Error: Failed writing to '" + path + "'");
             }
-            return static_cast<int>(payload.size());
+            return static_cast<int64_t>(payload.size());
+        }
+
+        if (tok.kind == TokKind::REMOVE_FILE) {
+            consume("remove_file");
+            consume("(");
+            Token path_tok = peek();
+            Value path_val = eval_expr();
+            consume(")");
+            if (!std::holds_alternative<std::string>(path_val)) {
+                throw err_at(path_tok, "Type Error: remove_file() expects a string path, got " + type_name(path_val));
+            }
+            const std::string& path = std::get<std::string>(path_val);
+            validate_sandbox_path(path, path_tok);
+            if (std::remove(path.c_str()) != 0) {
+                throw err_at(path_tok, "File I/O Error: Could not remove '" + path + "'");
+            }
+            return int64_t(1);
+        }
+
+        if (tok.kind == TokKind::REMOVE_FILE) {
+            consume("remove_file");
+            consume("(");
+            Token path_tok = peek();
+            Value path_val = eval_expr();
+            consume(")");
+
+            if (!std::holds_alternative<std::string>(path_val)) {
+                throw err_at(path_tok, "Type Error: remove_file() expects a string path, got " + type_name(path_val));
+            }
+            const std::string& path = std::get<std::string>(path_val);
+            validate_sandbox_path(path, path_tok);
+
+            if (std::remove(path.c_str()) != 0) {
+                throw err_at(path_tok, "File I/O Error: Could not remove '" + path + "'");
+            }
+            return int64_t(1);
         }
 
         if (tok.kind == TokKind::EXEC) {
@@ -1511,7 +1547,7 @@ class Interpreter {
 
             auto m = std::make_shared<CMap>();
             m->key_order = {std::string("code"), std::string("out")};
-            m->entries["string:code"] = exit_code;
+            m->entries["string:code"] = static_cast<int64_t>(exit_code);
             m->entries["string:out"] = std::move(output);
             return m;
         }
@@ -1533,7 +1569,7 @@ class Interpreter {
                 throw err_at(tok, "Buffer Overflow Blocked: Array exceeded maximum capacity (" + std::to_string(MAX_ARRAY_LEN) + ")");
             }
             elems.push_back(std::move(val));
-            return static_cast<int>(elems.size());
+            return static_cast<int64_t>(elems.size());
         }
         if (tok.kind == TokKind::POP) {
             consume("pop");
@@ -1554,10 +1590,10 @@ class Interpreter {
             Token arg_tok = peek();
             Value target = eval_expr();
             consume(")");
-            if (std::holds_alternative<ArrayPtr>(target)) return static_cast<int>(std::get<ArrayPtr>(target)->elements.size());
-            if (std::holds_alternative<MapPtr>(target))   return static_cast<int>(std::get<MapPtr>(target)->entries.size());
-            if (std::holds_alternative<StructPtr>(target)) return static_cast<int>(std::get<StructPtr>(target)->field_order.size());
-            if (std::holds_alternative<std::string>(target)) return static_cast<int>(std::get<std::string>(target).size());
+            if (std::holds_alternative<ArrayPtr>(target)) return static_cast<int64_t>(std::get<ArrayPtr>(target)->elements.size());
+            if (std::holds_alternative<MapPtr>(target))   return static_cast<int64_t>(std::get<MapPtr>(target)->entries.size());
+            if (std::holds_alternative<StructPtr>(target)) return static_cast<int64_t>(std::get<StructPtr>(target)->field_order.size());
+            if (std::holds_alternative<std::string>(target)) return static_cast<int64_t>(std::get<std::string>(target).size());
             throw err_at(arg_tok, "Type Error: len() expects an array, map, struct, or string, got " + type_name(target));
         }
         if (tok.kind == TokKind::HAS) {
@@ -1574,12 +1610,12 @@ class Interpreter {
                 std::string disp_key;
                 std::string internal_key = make_map_key(key, key_tok.line, key_tok.col, disp_key);
                 const auto& m = std::get<MapPtr>(target);
-                return (m->entries.find(internal_key) != m->entries.end()) ? 1 : 0;
+                return (m->entries.find(internal_key) != m->entries.end()) ? int64_t(1) : int64_t(0);
             }
             if (std::holds_alternative<StructPtr>(target)) {
                 const auto& st = *std::get<StructPtr>(target);
                 std::string fname = to_str(key, 0, key_tok.line, key_tok.col);
-                return (st.fields.find(fname) != st.fields.end()) ? 1 : 0;
+                return (st.fields.find(fname) != st.fields.end()) ? int64_t(1) : int64_t(0);
             }
             throw err_at(map_tok, "Type Error: has() expects a map or struct as first argument, got " + type_name(target));
         }
@@ -1767,9 +1803,9 @@ public:
 
         if (functions.find("main") != functions.end()) {
             Value res = call_function("main", false);
-            return to_int(res);
+            return static_cast<int>(to_int(res));
         }
-        return 0;
+        return int64_t(0);
     }
 
     Value call_function(const std::string& name, bool parse_args = true, const Token& call_tok = {TokKind::ID, "main", 1, 1}) {
@@ -1813,7 +1849,7 @@ public:
         scopes.push_back(std::move(local_scope));
         pos = fn.body_pos;
 
-        Value ret_val = 0;
+        Value ret_val = int64_t(0);
         try {
             exec_block();
         } catch (const ReturnSignal& r) {
@@ -1835,8 +1871,8 @@ public:
     }
 };
 
-int execute_cdollar(const std::string& code, const std::vector<std::string>& cli_args) {
-    auto tokens = tokenize(code);
+int execute_cdollar(const std::string& code, const std::vector<std::string>& cli_args, const std::string& base_dir) {
+    auto tokens = tokenize(code, base_dir);
     Interpreter interp(std::move(tokens), cli_args);
     interp.parse_program();
     return interp.run();

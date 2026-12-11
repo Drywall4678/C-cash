@@ -15,8 +15,10 @@ struct StructFieldDef {
 class CppCodegen {
     const std::vector<Token>& tokens;
     size_t pos = 0;
+    std::ostringstream top_globals;
     std::ostringstream top_funcs;
     std::ostringstream main_body;
+    bool has_main_fn = false;
     std::unordered_map<std::string, std::vector<StructFieldDef>> struct_defs;
     int indent_level = 2;
     int switch_counter = 0;
@@ -72,24 +74,44 @@ public:
         while (!check(TokKind::END)) {
             if (check(TokKind::STRUCT)) compile_struct_def();
             else if (check(TokKind::FN)) compile_function();
+            else if (check(TokKind::LET)) compile_global_let();
             else compile_stmt(main_body);
         }
 
         std::ostringstream full;
         full << "#include \"runtime.hpp\"\n\n"
              << "using namespace ccash;\n\n"
+             << top_globals.str() << "\n"
              << top_funcs.str() << "\n"
              << "int main(int argc, char* argv[]) {\n"
              << "    init_cli_args(argc, argv);\n"
              << "    try {\n"
-             << main_body.str()
-             << "    } catch (const RuntimeError& e) {\n"
+             << main_body.str();
+        if (has_main_fn) {
+            full << "        Value ccash_ret = fn_main();\n"
+                 << "        if (!ccash_ret.is_uninit()) return static_cast<int>(ccash_ret.as_int(0));\n";
+        }
+        full << "    } catch (const RuntimeError& e) {\n"
              << "        std::cerr << \"C$ Runtime Error: \" << e.what() << '\\n';\n"
              << "        return 1;\n"
              << "    }\n"
              << "    return 0;\n"
              << "}\n";
         return full.str();
+    }
+
+    void compile_global_let() {
+        consume(TokKind::LET, "Expected 'let'");
+        while (true) {
+            std::string name = consume(TokKind::ID, "Expected global variable name after 'let'").val;
+            top_globals << "Value " << safe_ident(name) << ";\n";
+            if (match_op("=")) {
+                std::string rhs = compile_expr();
+                main_body << "        " << safe_ident(name) << " = " << rhs << ";\n";
+            }
+            if (!match_punct(",")) break;
+        }
+        consume_punct(";", "Expected ';' after global let declaration");
     }
 
 private:
@@ -122,6 +144,7 @@ private:
         int ln = cur().line;
         consume(TokKind::FN, "Expected 'fn'");
         std::string name = consume(TokKind::ID, "Expected function name").val;
+        if (name == "main") has_main_fn = true;
         consume_punct("(", "Expected '(' after function name");
 
         std::vector<std::string> params;
@@ -133,12 +156,15 @@ private:
         }
         consume_punct(")", "Expected ')' after parameters");
 
-        top_funcs << "Value " << safe_fn(name) << "(";
+        std::ostringstream sig;
+        sig << "Value " << safe_fn(name) << "(";
         for (size_t i = 0; i < params.size(); ++i) {
-            if (i > 0) top_funcs << ", ";
-            top_funcs << "Value " << safe_ident(params[i]);
+            if (i > 0) sig << ", ";
+            sig << "Value " << safe_ident(params[i]);
         }
-        top_funcs << ") {\n"
+        sig << ")";
+        top_globals << sig.str() << ";\n";
+        top_funcs << sig.str() << " {\n"
                   << "    tick(" << ln << ");\n";
 
         int saved_indent = indent_level;
@@ -590,6 +616,18 @@ private:
             return "c_write_file(" + std::to_string(ln) + ", " + args[0] + ", " + args[1] + ")";
         }
 
+        if (match(TokKind::REMOVE_FILE)) {
+            auto args = parse_arg_list();
+            if (args.size() != 1) throw CError(ln, col, "remove_file() expects 1 path argument", false);
+            return "c_remove_file(" + std::to_string(ln) + ", " + args[0] + ")";
+        }
+
+        if (match(TokKind::REMOVE_FILE)) {
+            auto args = parse_arg_list();
+            if (args.size() != 1) throw CError(ln, col, "remove_file() expects 1 path argument", false);
+            return "c_remove_file(" + std::to_string(ln) + ", " + args[0] + ")";
+        }
+
         if (match(TokKind::EXEC)) {
             auto args = parse_arg_list();
             if (args.size() != 1) throw CError(ln, col, "exec() expects 1 command string argument", false);
@@ -711,8 +749,9 @@ private:
 bool compile_cdollar_to_binary(const std::string& code,
                                const std::string& output_path,
                                const std::string& runtime_dir,
-                               bool emit_cpp_only) {
-    std::vector<Token> tokens = tokenize(code);
+                               bool emit_cpp_only,
+                               const std::string& base_dir) {
+    std::vector<Token> tokens = tokenize(code, base_dir);
     CppCodegen codegen(tokens);
     std::string generated_cpp = codegen.generate();
 
@@ -754,3 +793,4 @@ bool compile_cdollar_to_binary(const std::string& code,
 #endif
     return true;
 }
+
