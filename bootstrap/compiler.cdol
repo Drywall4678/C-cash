@@ -15,6 +15,7 @@ let TOKENS = [];
 let POS = 0;
 let TOP_GLOBALS = "";
 let STRUCT_FIELDS = {};
+let IMPORTED_FILES = {};
 let TOP_FUNCS = "";
 let MAIN_BODY = "";
 let HAS_MAIN_FN = false;
@@ -62,7 +63,71 @@ fn is_keyword(id) {
 }
 
 // --- LEXER ---
-fn lex(src) {
+fn dir_name(p) {
+    let idx = len(p) - 1;
+    while (idx >= 0) {
+        if (p[idx] == '/' || p[idx] == '\\') {
+            if (idx == 0) { return "/"; }
+            let sub = "";
+            let k = 0;
+            while (k < idx) { sub += string(p[k]); k += 1; }
+            return sub;
+        }
+        idx -= 1;
+    }
+    return ".";
+}
+
+fn join_path(base, rel) {
+    if (base == "" || base == ".") { return rel; }
+    if (base[len(base) - 1] == '/' || base[len(base) - 1] == '\\') {
+        return base + rel;
+    }
+    return base + "/" + rel;
+}
+
+fn has_dotdot(p) {
+    let i = 0;
+    let n = len(p);
+    while (i + 1 < n) {
+        if (p[i] == '.' && p[i + 1] == '.') { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+fn normalize_path(p) {
+    let parts = [];
+    let cur = "";
+    let i = 0;
+    let n = len(p);
+    while (i <= n) {
+        if (i == n || p[i] == '/' || p[i] == '\\') {
+            if (cur == "" || cur == ".") {
+                // skip
+            } else if (cur == "..") {
+                if (len(parts) > 0) { pop(parts); }
+            } else {
+                push(parts, cur);
+            }
+            cur = "";
+        } else {
+            cur += string(p[i]);
+        }
+        i += 1;
+    }
+    if (len(parts) == 0) { return "."; }
+    let res = "";
+    let k = 0;
+    while (k < len(parts)) {
+        if (k > 0) { res += "/"; }
+        res += parts[k];
+        k += 1;
+    }
+    return res;
+}
+
+fn lex_file(src, base_dir) {
     let out = [];
     let i = 0;
     let n = len(src);
@@ -203,8 +268,54 @@ fn lex(src) {
         fail(line, "Unexpected character '" + one + "'");
         return out;
     }
-    push(out, Token { kind: "END", val: "", line: line, col: col });
-    return out;
+    let expanded = [];
+    let idx = 0;
+    let total = len(out);
+    while (idx < total) {
+        if (out[idx].kind == "KW" && out[idx].val == "import") {
+            let imp_line = out[idx].line;
+            if (idx + 2 >= total || out[idx + 1].kind != "STR" || out[idx + 2].val != ";") {
+                fail(imp_line, "Syntax Error: Expected import \"path.cdol\";");
+                return expanded;
+            }
+            let rel_path = out[idx + 1].val;
+            if (len(rel_path) == 0 || rel_path[0] == '/' || rel_path[0] == '\\' || has_dotdot(rel_path)) {
+                fail(imp_line, "Security Error: Unsafe import path '" + rel_path + "'");
+                return expanded;
+            }
+            let full_path = join_path(base_dir, rel_path);
+            let canon = normalize_path(full_path);
+            if (!has(IMPORTED_FILES, canon)) {
+                IMPORTED_FILES[canon] = true;
+                let sub_src = read_file(full_path);
+                let sub_dir = dir_name(full_path);
+                let sub_toks = lex_file(sub_src, sub_dir);
+                if (HAS_ERR) { return expanded; }
+                let si = 0;
+                while (si < len(sub_toks)) {
+                    push(expanded, sub_toks[si]);
+                    si += 1;
+                }
+            }
+            idx += 3;
+            continue;
+        }
+        push(expanded, out[idx]);
+        idx += 1;
+    }
+    return expanded;
+}
+
+fn lex(src, base_dir) {
+    let toks = lex_file(src, base_dir);
+    let end_line = 1;
+    let end_col = 1;
+    if (len(toks) > 0) {
+        end_line = toks[len(toks) - 1].line;
+        end_col = toks[len(toks) - 1].col;
+    }
+    push(toks, Token { kind: "END", val: "", line: end_line, col: end_col });
+    return toks;
 }
 
 // --- PARSER HELPERS ---
@@ -901,8 +1012,9 @@ fn compile_global_let() {
     expect("PUNCT", ";", "Expected ';' after global let declaration");
 }
 
-fn compile_source(src) {
-    TOKENS = lex(src);
+fn compile_source(src, base_dir) {
+    IMPORTED_FILES = {};
+    TOKENS = lex(src, base_dir);
     POS = 0;
     TOP_GLOBALS = "";
     TOP_FUNCS = "";
@@ -970,7 +1082,7 @@ fn main() {
     }
 
     let src = read_file(input_path);
-    let cpp = compile_source(src);
+    let cpp = compile_source(src, dir_name(input_path));
     if (HAS_ERR) {
         println(ERR_MSG);
         return 1;
